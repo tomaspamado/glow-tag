@@ -127,6 +127,12 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
   <button id="reloadBtn">RELOAD</button>
   <button id="fire">FIRE</button>
   <button id="pauseBtn">⏸</button>
+  <div class="ov" id="calOv">
+    <h1>CALIBRATE</h1>
+    <p>Everybody point the BACK of your phone at the SAME object (TV, lamp, window...) from where you stand, then tap LOCK. The round starts when all are locked.</p>
+    <button id="calBtn">LOCK</button>
+    <p id="calMsg"></p>
+  </div>
   <div class="ov" id="pauseOv">
     <h1>PAUSED</h1>
     <p id="pauseBy"></p>
@@ -179,7 +185,7 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 const COLORS=['#ff4d4d','#3ddc6b','#4d8bff','#ffe14d','#ff4dea'];
 const $=id=>document.getElementById(id);
 let netBusy=false;
-function show(id){if(id==='menu')netBusy=false;{const v=document.getElementById('ver');if(v)v.style.display=id==='menu'?'block':'none'}document.querySelectorAll('.screen').forEach(s=>s.classList.remove('on'));$(id).classList.add('on')}
+function show(id){if(id==='menu')netBusy=false;if(id!=='play'){const c=document.getElementById('calOv');if(c)c.classList.remove('on')}{const v=document.getElementById('ver');if(v)v.style.display=id==='menu'?'block':'none'}document.querySelectorAll('.screen').forEach(s=>s.classList.remove('on'));$(id).classList.add('on')}
 $('len').oninput=e=>$('lenLbl').textContent=e.target.value;
 $('lives').oninput=e=>$('livesLbl').textContent=e.target.value;
 let startLives=5;
@@ -343,6 +349,7 @@ function iou(p,q){
 function opponents(){return Object.entries(players).filter(([id,p])=>id!==myId&&p.lives>0)}
 // ---------- direction sense: gyroscope + compass say where the camera is pointing (per phone)
 let yaw=null,yawT=0,oriOn=false,absSrc=false,mvLevel=0,poses={};
+let refYaw=0,calibrated=false,calSet=new Set(),calTimer=null,lastShot=null;
 const dA=(a,b)=>((a-b+540)%360)-180;
 const yawOk=()=>yaw!==null&&performance.now()-yawT<1500;
 function onOri(e){
@@ -372,7 +379,7 @@ const hfovOf=(vw,vh)=>vw>=vh?63:49;
 // ---------- pooled data: each phone tells the others where it points and whether it is moving
 setInterval(()=>{
   if(!(role==='host'||role==='client')||!yawOk())return;
-  const m={t:'pose',yaw:Math.round(yaw*10)/10,abs:absSrc,mv:Math.round(mvLevel*100)/100};
+  const m={t:'pose',yaw:Math.round((yaw-refYaw)*10)/10,abs:calibrated,mv:Math.round(mvLevel*100)/100};
   if(role==='host'){poses[myId]={...m,t:performance.now()};broadcast({...m,id:myId})}
   else sendHost(m);
 },250);
@@ -394,7 +401,7 @@ function perceive(opp){
     const b=d.bbox;let t=null,bi=.25;
     for(const k of tracks){if(seen.includes(k))continue;const v=iou(k.box,b);if(v>bi){bi=v;t=k}}
     if(!t){t={post:{},scores:{}};tracks.push(t)}
-    t.box=b;t.det=d;t.seen=now;t.deg=have?yaw+((b[0]+b[2]/2)/vw-.5)*hf:null;
+    t.box=b;t.det=d;t.seen=now;t.deg=have?yaw-refYaw+((b[0]+b[2]/2)/vw-.5)*hf:null;
     seen.push(t);
   }
   tracks=tracks.filter(k=>now-k.seen<800);
@@ -414,7 +421,7 @@ function perceive(opp){
       const la=t.scores[id]!==undefined?Math.max(.05,(t.scores[id]-.1)*1.6+.1):.65;
       // if his phone is pointing back at me (he is aiming at me), that supports 'this is him'
       const q=poses[id];
-      const lf=(have&&absSrc&&t.deg!==null&&q&&q.abs&&now-q.t<1500)?.4+.6*Math.exp(-.5*Math.pow(dA(q.yaw,t.deg+180)/50,2)):1;
+      const lf=(have&&calibrated&&t.deg!==null&&q&&q.abs&&now-q.t<1500)?.4+.6*Math.exp(-.5*Math.pow(dA(q.yaw,t.deg+180)/50,2)):1;
       row[id]=lb*la*lf;sum+=row[id];
     }
     for(const [id] of opp){const q=row[id]/sum;t.post[id]=t.post[id]===undefined?q:.5*t.post[id]+.5*q}
@@ -455,7 +462,7 @@ function updateLock(){
   if(opp.length===1){lock={id:opp[0][0],name:opp[0][1].name,conf:1,clear:true};return}
   const t=seen.find(k=>k.det===best);
   if(!t||!t.who){lock={id:null,name:'?',conf:0,clear:false};return}
-  lock={id:t.who,name:players[t.who].name,conf:t.conf,clear:t.clear};
+  lock={id:t.who,name:players[t.who].name,conf:t.conf,clear:t.clear,deg:t.deg};
 }
 async function detLoop(tok){
   while(running&&tok===detToken){
@@ -497,6 +504,13 @@ function checkAlive(){
   if(alive<=1)setTimeout(()=>{if(phase==='play')endRound()},1500);
 }
 function onHostMsg(from,msg){
+  if(msg.t==='calDone'){
+    if(!calTimer)return;
+    calSet.add(from);const total=Object.keys(players).length;
+    broadcast({t:'calCount',n:calSet.size,total});
+    if(calSet.size>=total)setTimeout(proceedStart,600);
+    return;
+  }
   if(msg.t==='pose'){poses[from]={yaw:msg.yaw,abs:msg.abs,mv:msg.mv,t:performance.now()};broadcast({t:'pose',id:from,yaw:msg.yaw,abs:msg.abs,mv:msg.mv});return}
   if(msg.t==='join'){
     const ci=freeColour();
@@ -551,8 +565,22 @@ function onHostMsg(from,msg){
     pushState();checkAlive();
   }
 }
+async function startCalib(){
+  if(!await ensureCam())return;
+  vid.srcObject=stream;vid.play().catch(()=>{});
+  $('calBtn').disabled=false;$('calBtn').textContent='LOCK';$('calMsg').textContent='';
+  show('play');$('calOv').classList.add('on');sizeHud();
+}
+$('calBtn').onclick=()=>{
+  // everybody pointing at the same object gives all phones the same zero direction
+  if(yawOk()){const nr=yaw;for(const b of Object.values(bear))b.deg-=(nr-refYaw);refYaw=nr;calibrated=true}
+  $('calBtn').disabled=true;$('calBtn').textContent='LOCKED ✓';beep(700,.1);buzz(30);
+  sendHost({t:'calDone'});
+};
 function onClientMsg(msg){
   if(msg.t==='pose'){if(msg.id&&msg.id!==myId)poses[msg.id]={yaw:msg.yaw,abs:msg.abs,mv:msg.mv,t:performance.now()};return}
+  if(msg.t==='calib'){startCalib();return}
+  if(msg.t==='calCount'){$('calMsg').textContent='Locked '+msg.n+'/'+msg.total;return}
   if(msg.t==='state'){
     players=msg.players;phase=msg.phase;
     renderLobby();renderBoard();
@@ -565,6 +593,8 @@ function onClientMsg(msg){
       flash(msg.out?msg.name+' IS OUT!':'HIT '+msg.name+'!','#3df5c5');
       buzz(60);beep(300,.12,'square',.18);hitT=performance.now();
       reserve=Math.min(MAX_RES,reserve+3);updateAmmo();
+      // the host confirmed the hit: that direction is certain
+      if(lastShot&&lastShot.deg!=null&&yawOk())bear[lastShot.id]={deg:lastShot.deg,sig:6};
     }
   }else if(msg.t==='tagged'){
     tagged++;$('tagged').textContent=hearts(msg.left);
@@ -595,7 +625,7 @@ function onClientMsg(msg){
   }
 }
 function closeNet(){
-  bear={};tracks=[];poses={};
+  bear={};tracks=[];poses={};clearTimeout(calTimer);calTimer=null;calibrated=false;refYaw=0;
   try{peer&&peer.destroy()}catch(e){}
   peer=null;hostConn=null;conns={};players={};myId=null;role=null;phase='menu';
 }
@@ -745,7 +775,7 @@ async function scanOnce(v){
   const pool=inside.length?inside:r;
   pool.sort((a,b)=>b.bbox[2]*b.bbox[3]-a.bbox[2]*a.bbox[3]);
   const bb=pool[0].bbox,prof=colourProfile(v,bb);
-  prof.deg=yawOk()?yaw+((bb[0]+bb[2]/2)/v.videoWidth-.5)*hfovOf(v.videoWidth,v.videoHeight):null;
+  prof.deg=yawOk()?yaw-refYaw+((bb[0]+bb[2]/2)/v.videoWidth-.5)*hfovOf(v.videoWidth,v.videoHeight):null;
   return prof;
 }
 $('capBtn').onclick=async()=>{
@@ -903,6 +933,7 @@ function runCountdown(done){
 }
 function cancelCountdown(){countTok++;counting=false;$('count').style.display='none'}
 async function startRound(len,noCount){
+  $('calOv').classList.remove('on');
   if(!model){alert('Person detector still loading, try again in a moment.');return}
   if(!await ensureCam())return;
   vid.srcObject=stream;vid.play().catch(()=>{});keepAwake();
@@ -960,6 +991,8 @@ function fire(){
     reserve=Math.min(MAX_RES,reserve+2);updateAmmo();
     flash('HIT!','#3df5c5');beep(300,.12,'square',.18);return;
   }
+  // a clear shot = a fresh, precise fix on where he is: reset his direction right now
+  if(lock.deg!=null&&lock.deg!==undefined&&role!=='solo'){lastShot={id:lock.id,deg:lock.deg};if(lock.clear&&lock.conf>=.6)bear[lock.id]={deg:lock.deg,sig:8}}
   sendHost({t:'shot',target:lock.id});
 }
 function finish(){
@@ -995,10 +1028,16 @@ $('soloBtn').onclick=async()=>{
   if(!await prep())return;
   role='solo';startRound(60);
 };
-$('startBtn').onclick=()=>{
-  if(role!=='host'||!scanStatus().ready)return;
+function proceedStart(){
+  if(!calTimer)return;
+  clearTimeout(calTimer);calTimer=null;
   phase='play';Object.values(players).forEach(p=>{p.hits=0;p.tagged=0;p.lives=startLives;p.lastTag=0});
   pushState();broadcast({t:'start',len:roundLen});
+}
+$('startBtn').onclick=()=>{
+  if(role!=='host'||!scanStatus().ready||calTimer)return;
+  calSet=new Set();broadcast({t:'calib'});
+  calTimer=setTimeout(proceedStart,45000);   // never wait forever for a stuck phone
 };
 // FIRE: tap as fast as you like, or hold to keep shooting
 $('fire').addEventListener('pointerdown',e=>{
@@ -1067,7 +1106,7 @@ $('conf').oninput=e=>{cfg.conf=e.target.value/100;applyCfg()};
 applyCfg();updateAmmo();sizeHud();
 
 // ---------- self-update: if the saved/bookmarked copy is old, load the new one
-const BUILD='2.0.2';   // bump on EVERY change: it is shown top-right on the home page
+const BUILD='2.0.3';   // bump on EVERY change: it is shown top-right on the home page
 {const v=document.getElementById('ver');if(v)v.textContent='V'+BUILD}
 (async()=>{
   try{
