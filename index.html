@@ -40,6 +40,7 @@ input[type=range]{width:230px}
 #count{position:absolute;inset:0;display:none;align-items:center;justify-content:center;font-size:42vh;font-weight:900;color:#fff;text-shadow:0 0 30px #3df5c5,0 4px 14px #000;z-index:4;pointer-events:none;background:#0006}
 #count.go{color:#3df5c5;font-size:30vh}
 #count.pop{animation:cpop .9s ease-out}
+#count small{position:absolute;bottom:12%;left:0;right:0;text-align:center;font-size:6vh;letter-spacing:4px;color:#ffb347;text-shadow:0 2px 8px #000}
 @keyframes cpop{0%{transform:scale(1.6);opacity:0}25%{opacity:1}100%{transform:scale(1);opacity:1}}
 #netNote{position:fixed;top:8px;left:50%;transform:translateX(-50%);display:none;background:#ffb347;color:#222;font-weight:800;padding:6px 16px;border-radius:20px;z-index:50;font-size:14px}
 .scanbtn{min-width:0;padding:6px 14px;font-size:13px;border-radius:10px}
@@ -574,6 +575,7 @@ async function startCalib(){
 $('calBtn').onclick=()=>{
   // everybody pointing at the same object gives all phones the same zero direction
   if(yawOk()){const nr=yaw;for(const b of Object.values(bear))b.deg-=(nr-refYaw);refYaw=nr;calibrated=true}
+  refreshAnchors();
   $('calBtn').disabled=true;$('calBtn').textContent='LOCKED ✓';beep(700,.1);buzz(30);
   sendHost({t:'calDone'});
 };
@@ -920,7 +922,7 @@ function runCountdown(done){
   const step=()=>{
     if(tok!==countTok)return;
     if(n>0){
-      el.textContent=n;el.className='';void el.offsetWidth;el.className='pop';
+      el.innerHTML=n+'<small>RUN &amp; HIDE!</small>';el.className='';void el.offsetWidth;el.className='pop';
       beep(660,.12,'square',.14);n--;setTimeout(step,1000);
     }else{
       el.textContent='GO!';el.className='pop go';
@@ -946,7 +948,7 @@ async function startRound(len,noCount){
   updateAmmo();renderBoard();show('play');sizeHud();
   clearInterval(tick);
   if(noCount){cancelCountdown();nextDrop=performance.now()+10000}
-  else runCountdown(()=>{nextDrop=performance.now()+10000;refreshAnchors()});
+  else runCountdown(()=>{nextDrop=performance.now()+10000});
   const tok=++detToken;detLoop(tok);
   const ftok=++frameToken;frameLoop(ftok);
   let last=performance.now();
@@ -1106,7 +1108,7 @@ $('conf').oninput=e=>{cfg.conf=e.target.value/100;applyCfg()};
 applyCfg();updateAmmo();sizeHud();
 
 // ---------- self-update: if the saved/bookmarked copy is old, load the new one
-const BUILD='2.0.3';   // bump on EVERY change: it is shown top-right on the home page
+const BUILD='2.0.4';   // bump on EVERY change: it is shown top-right on the home page
 {const v=document.getElementById('ver');if(v)v.textContent='V'+BUILD}
 (async()=>{
   try{
