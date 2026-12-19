@@ -101,7 +101,11 @@ $('lives').oninput=e=>$('livesLbl').textContent=e.target.value;
 let startLives=5;
 const hearts=n=>n>0?'❤️'+n:'💀';
 const myLives=()=>players[myId]?players[myId].lives:1;
-$('name').value=localStorage.getItem('gt_name')||'';
+const store={
+  get(k){try{return localStorage.getItem(k)}catch(e){return null}},
+  set(k,v){try{localStorage.setItem(k,v)}catch(e){}}
+};
+$('name').value=store.get('gt_name')||'';
 
 // ---------- person detector
 let model=null;
@@ -453,7 +457,7 @@ function finish(){
 
 // ---------- buttons
 async function prep(){
-  setErr('');localStorage.setItem('gt_name',$('name').value);
+  setErr('');store.set('gt_name',$('name').value);
   beep(1,.01,'sine',0);
   if(!await ensureCam())return false;
   stopCam();return true;
