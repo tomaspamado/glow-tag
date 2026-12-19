@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>Glow Tag</title>
+<meta name="theme-color" content="#0b0d14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Glow Tag">
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
@@ -29,7 +34,14 @@ input[type=range]{width:230px}
 .rank{font-size:20px;font-weight:700;line-height:1.7}
 #err{color:#ff8a8a;font-size:13px;min-height:16px}
 #model{font-size:12px;opacity:.6}
-#svid{position:relative;width:260px;height:340px;border-radius:16px;object-fit:cover;transform:scaleX(-1);background:#000}
+#logo{width:84px;height:84px;flex:none}
+#svid{position:relative;width:min(300px,70vw);height:min(300px,40vh);border-radius:16px;object-fit:cover;background:#000}
+#count{position:absolute;inset:0;display:none;align-items:center;justify-content:center;font-size:42vh;font-weight:900;color:#fff;text-shadow:0 0 30px #3df5c5,0 4px 14px #000;z-index:4;pointer-events:none;background:#0006}
+#count.go{color:#3df5c5;font-size:30vh}
+#count.pop{animation:cpop .9s ease-out}
+@keyframes cpop{0%{transform:scale(1.6);opacity:0}25%{opacity:1}100%{transform:scale(1);opacity:1}}
+#netNote{position:fixed;top:8px;left:50%;transform:translateX(-50%);display:none;background:#ffb347;color:#222;font-weight:800;padding:6px 16px;border-radius:20px;z-index:50;font-size:14px}
+.scanbtn{min-width:0;padding:6px 14px;font-size:13px;border-radius:10px}
 
 /* ---------- game screen (landscape) ---------- */
 #play{padding:0;overflow:hidden}
@@ -65,6 +77,7 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 <body>
 
 <div class="screen on" id="menu">
+  <canvas id="logo" width="256" height="256"></canvas>
   <h1>GLOW <span>TAG</span></h1>
   <p>Point your camera at a brother and tap FIRE. The app finds the person for you. Play with the phone in landscape.</p>
   <input type="text" id="name" placeholder="Your name" maxlength="12">
@@ -85,16 +98,16 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
   <h1 id="roomCode">----</h1>
   <p>Brothers: open this page, type the code and tap JOIN.</p>
   <div id="plist"></div>
-  <p>Everyone must tap SCAN MY OUTFIT before the round can start. It lets the game tell you apart from your brothers. Scan again if you change clothes.</p>
-  <p id="scanHint" style="color:#ffb347;opacity:1;font-weight:700">⚠ You haven't scanned your outfit yet</p>
-  <button id="scanBtn" class="alt">SCAN MY OUTFIT</button>
+  <p>Everyone must be scanned before the round can start. Tap SCAN next to a brother's name, film him from 2-3 metres so his shirt and trousers are in the middle, and capture. Rescan if someone changes clothes.</p>
+  <p id="scanHint" style="color:#ffb347;opacity:1;font-weight:700">⚠ Nobody has scanned you yet. Ask a brother to scan you.</p>
   <button id="startBtn">START ROUND</button>
   <p id="waitTxt">Waiting for the host to start...</p>
 </div>
 
 <div class="screen" id="scan">
-  <p>Hold the phone at arm's length so your shirt fills the lower part of the screen, then capture.</p>
+  <p id="scanFor">Point the camera at your brother.</p>
   <video id="svid" playsinline muted autoplay></video>
+  <p id="scanMsg" style="color:#ffb347;opacity:1;min-height:18px"></p>
   <button id="capBtn">CAPTURE</button>
   <button class="alt" id="scanBack">CANCEL</button>
 </div>
@@ -128,8 +141,10 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
       <button id="setBack" style="width:100%">BACK</button>
     </div>
   </div>
+  <div id="count"></div>
   <div id="rotate"><span>📱↻</span>Rotate your phone to landscape</div>
 </div>
+<div id="netNote">Reconnecting…</div>
 
 <div class="screen" id="end">
   <h1>TIME!</h1>
@@ -139,6 +154,25 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 </div>
 
 <script>
+
+// ---------- logo on the home page (iron-sight notch + front post), drawn by code
+(function(){
+  try{
+    const c=$('logo'),N=c.width,x=c.getContext('2d');x.scale(N/1024,N/1024);
+    let g=x.createLinearGradient(0,0,0,1024);g.addColorStop(0,'#0b0d14');g.addColorStop(1,'#0e2c3a');
+    x.fillStyle=g;x.beginPath();
+    if(x.roundRect)x.roundRect(0,0,1024,1024,220);else x.rect(0,0,1024,1024);
+    x.fill();
+    g=x.createRadialGradient(512,512,0,512,512,560);g.addColorStop(0,'rgba(61,245,197,.22)');g.addColorStop(1,'rgba(61,245,197,0)');
+    x.fillStyle=g;x.fillRect(0,0,1024,1024);
+    x.shadowColor='#3df5c5';x.shadowBlur=70;
+    x.strokeStyle='#3df5c5';x.lineWidth=72;x.lineCap='round';
+    x.beginPath();x.moveTo(328,330);x.lineTo(328,640);x.arc(512,640,184,Math.PI,0,true);x.lineTo(696,330);x.stroke();
+    x.shadowBlur=40;x.fillStyle='#eafff8';x.fillRect(489,256,46,394);x.fillRect(452,560,120,46);
+    x.shadowColor='#ff6a3d';x.fillStyle='#ff6a3d';x.beginPath();x.arc(512,246,24,0,7);x.fill();
+  }catch(e){}
+})();
+
 const COLORS=['#ff4d4d','#3ddc6b','#4d8bff','#ffe14d','#ff4dea'];
 const $=id=>document.getElementById(id);
 function show(id){document.querySelectorAll('.screen').forEach(s=>s.classList.remove('on'));$(id).classList.add('on')}
@@ -181,7 +215,7 @@ let role=null,peer=null,hostConn=null,conns={},myId=null,roomCode='';
 let players={};
 let phase='menu',roundLen=90,tLeft=0,running=false;
 let score=0,tagged=0,shots=0,cool=0,stream=null,tick=null,paused=false,pausedBy=null;
-let mySig=null,dets=[],lock=null,detToken=0,frameToken=0;
+let dets=[],lock=null,detToken=0,frameToken=0;
 let mag=MAG,reserve=START_RES,reloading=false,reloadEnd=0,noAmmoMsg=0;
 let kick=0,flashT=0,hitT=0,holdT=null;
 let curDrop=null,nextDrop=0,dropSeq=0,myDropId=null;
@@ -217,6 +251,10 @@ async function ensureCam(){
   }
 }
 function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
+// a sleeping screen suspends the page and kills the phone-to-phone connection
+let wl=null;
+async function keepAwake(){try{if(navigator.wakeLock&&!wl)wl=await navigator.wakeLock.request('screen');if(wl)wl.addEventListener('release',()=>{wl=null})}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')keepAwake()});
 function tryLandscape(){
   try{
     const el=document.documentElement;
@@ -249,13 +287,29 @@ function sigFrom(src,x,y,w,h){
   return bins.map(v=>v/1024);
 }
 const sim=(a,b)=>a.reduce((s,v,i)=>s+Math.min(v,b[i]),0);
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+// a person = shirt band + trousers band (trousers only when the legs are in frame)
+const simSig=(s,t)=>(s.b&&t.b)?.6*sim(s.a,t.a)+.4*sim(s.b,t.b):sim(s.a,t.a);
+function personSig(src,bb){
+  const vh=src.videoHeight||src.height||1;
+  const [x,y,w,h]=bb,cl=v=>Math.max(0,v);
+  const a=sigFrom(src,cl(x+w*.2),cl(y+h*.15),Math.max(4,w*.6),Math.max(4,h*.25));
+  const b=(y+h<=vh*.97)?sigFrom(src,cl(x+w*.2),cl(y+h*.58),Math.max(4,w*.6),Math.max(4,h*.3)):null;
+  return {a,b};
+}
+function avgSig(list){
+  const avg=k=>list[0][k].map((_,i)=>list.reduce((s,q)=>s+q[k][i],0)/list.length);
+  return {a:avg('a'),b:list.every(q=>q.b)?avg('b'):null};
+}
+function iou(p,q){
+  const x1=Math.max(p[0],q[0]),y1=Math.max(p[1],q[1]),x2=Math.min(p[0]+p[2],q[0]+q[2]),y2=Math.min(p[1]+p[3],q[1]+q[3]);
+  const i=Math.max(0,x2-x1)*Math.max(0,y2-y1);
+  return i/(p[2]*p[3]+q[2]*q[3]-i||1);
+}
 
 // ---------- detection loop (invisible: only decides what the sights are on)
 function opponents(){return Object.entries(players).filter(([id,p])=>id!==myId&&p.lives>0)}
-function boxSig(b){
-  const [x,y,w,h]=b;
-  return sigFrom(vid,Math.max(0,x+w*.2),Math.max(0,y+h*.15),Math.max(4,w*.6),Math.max(4,h*.4));
-}
+let trk=null; // the person under the sights, tracked over time so one bad frame can't swap names
 function updateLock(){
   lock=null;
   const vw=vid.videoWidth,vh=vid.videoHeight;if(!vw)return;
@@ -267,16 +321,21 @@ function updateLock(){
       if(!best||w*h<best.bbox[2]*best.bbox[3])best=d;
     }
   }
-  if(!best)return;
-  if(role==='solo'){lock={id:'any',name:'TARGET',conf:1};return}
+  if(!best){trk=null;return}
+  if(role==='solo'){lock={id:'any',name:'TARGET',conf:1,clear:true};return}
   const opp=opponents();
   if(!opp.length)return;
-  if(opp.length===1){lock={id:opp[0][0],name:opp[0][1].name,conf:1};return}
-  const s=boxSig(best.bbox);
-  let bi=null,bv=-1;
-  for(const [id,p] of opp){if(!p.sig)continue;const v=sim(s,p.sig);if(v>bv){bv=v;bi=id}}
-  if(bi===null){lock={id:null,name:'?',conf:0};return}
-  lock={id:bi,name:players[bi].name,conf:bv};
+  if(opp.length===1){lock={id:opp[0][0],name:opp[0][1].name,conf:1,clear:true};return}
+  const sg=personSig(vid,best.bbox),cur={};
+  for(const [id,p] of opp){if(p.sig)cur[id]=simSig(sg,p.sig)}
+  if(trk&&iou(trk.box,best.bbox)>.3){
+    for(const id in cur)trk.scores[id]=trk.scores[id]===undefined?cur[id]:.65*trk.scores[id]+.35*cur[id];
+  }else trk={box:best.bbox,scores:cur};
+  trk.box=best.bbox;
+  const rank=Object.entries(trk.scores).filter(([id])=>id in cur).sort((a,b)=>b[1]-a[1]);
+  if(!rank.length){lock={id:null,name:'?',conf:0,clear:false};return}
+  const bv=rank[0][1],sv=rank[1]?rank[1][1]:0;
+  lock={id:rank[0][0],name:players[rank[0][0]].name,conf:bv,clear:bv>=.4&&bv-sv>=.04};
 }
 async function detLoop(tok){
   while(running&&tok===detToken){
@@ -323,8 +382,20 @@ function onHostMsg(from,msg){
     if(phase!=='lobby'||ci<0){sendTo(from,{t:'full'});return}
     players[from]={name:msg.name||'Player',ci,hits:0,tagged:0,lives:startLives,lastTag:0,sig:msg.sig||null};
     pushState();
-  }else if(msg.t==='sig'){
-    if(players[from]){players[from].sig=msg.sig;pushState()}
+  }else if(msg.t==='hello'){
+    if(!players[from]){
+      const ci=freeColour();
+      if(phase!=='lobby'||ci<0){sendTo(from,{t:'full'});return}
+      players[from]={name:msg.name||'Player',ci,hits:0,tagged:0,lives:startLives,lastTag:0,sig:null};
+      pushState();return;
+    }
+    sendTo(from,{t:'state',players:pubPlayers(),phase});
+    if(phase==='play'){
+      const by=players[pausedBy];
+      sendTo(from,{t:'resume',left:tLeft,paused,byId:pausedBy,by:by?by.name:''});
+    }
+  }else if(msg.t==='sigFor'){
+    if(phase==='lobby'&&players[msg.id]){players[msg.id].sig=msg.sig;pushState()}
   }else if(msg.t==='pause'){
     if(phase!=='play')return;
     if(msg.on){
@@ -348,7 +419,7 @@ function onHostMsg(from,msg){
     broadcast({t:'dropTaken',id:curDrop.id,by:from,byName:p?p.name:'',kind:curDrop.kind});
     if(role!=='solo')pushState();
   }else if(msg.t==='shot'){
-    if(phase!=='play'||paused)return;
+    if(phase!=='play'||paused||counting)return;
     const shooter=players[from],v=players[msg.target];
     if(!shooter||!v||msg.target===from||shooter.lives<=0||v.lives<=0){sendTo(from,{t:'res',ok:false});return}
     const now=Date.now();
@@ -378,6 +449,10 @@ function onClientMsg(msg){
     $('hurt').style.opacity=.55;setTimeout(()=>$('hurt').style.opacity=0,350);
     flash(msg.left<=0?'YOU ARE OUT!':'TAGGED by '+msg.by,'#ff6b6b');
     buzz(msg.left<=0?[300,100,300]:[120,60,120]);beep(msg.left<=0?90:150,.45,'sawtooth',.25);
+  }else if(msg.t==='resume'){
+    if(!running)startRound(msg.left,true);
+    else tLeft=msg.left;
+    if(msg.paused)setPaused(true,msg.byId,msg.by);
   }else if(msg.t==='paused'){
     setPaused(msg.on,msg.byId,msg.by);
   }else if(msg.t==='drop'){
@@ -392,7 +467,9 @@ function onClientMsg(msg){
       flash((msg.byName||'Someone')+' grabbed the '+(msg.kind==='ammo'?'ammo':'heart'),'#ffe14d');
     }
   }else if(msg.t==='end'){
-    players=msg.players;finish();
+    players=msg.players;phase='lobby';
+    try{finish()}catch(e){console.error(e)}
+    show('end');
   }
 }
 function closeNet(){
@@ -410,7 +487,7 @@ function createGame(retry=0){
   peer.on('open',id=>{
     myId=id;role='host';phase='lobby';
     roundLen=+$('len').value;startLives=+$('lives').value;
-    players={};players[myId]={name:$('name').value||'Host',ci:0,hits:0,tagged:0,lives:startLives,lastTag:0,sig:mySig};
+    players={};players[myId]={name:$('name').value||'Host',ci:0,hits:0,tagged:0,lives:startLives,lastTag:0,sig:null};
     $('roomCode').textContent=roomCode;
     pushState();show('lobby');
   });
@@ -418,11 +495,16 @@ function createGame(retry=0){
     c.on('open',()=>{conns[c.peer]=c});
     c.on('data',m=>onHostMsg(c.peer,m));
     c.on('close',()=>{
-      delete conns[c.peer];
-      if(paused&&pausedBy===c.peer)broadcast({t:'paused',on:false});
-      if(phase==='lobby'){delete players[c.peer];pushState()}
+      if(conns[c.peer]===c)delete conns[c.peer];
+      // grace period: the player may be reconnecting
+      setTimeout(()=>{
+        if(conns[c.peer])return;
+        if(paused&&pausedBy===c.peer)broadcast({t:'paused',on:false});
+        if(phase==='lobby'&&players[c.peer]){delete players[c.peer];pushState()}
+      },8000);
     });
   });
+  peer.on('disconnected',()=>{try{peer.reconnect()}catch(e){}});
   peer.on('error',e=>{
     if(e.type==='unavailable-id'&&retry<5){try{peer.destroy()}catch(x){}createGame(retry+1)}
     else setErr('Network error: '+e.type);
@@ -432,21 +514,44 @@ function joinGame(code){
   roomCode=code.toUpperCase();
   peer=new Peer();
   peer.on('open',id=>{
-    myId=id;role='client';
-    hostConn=peer.connect('glowtag-'+roomCode,{reliable:true});
-    hostConn.on('open',()=>{
-      hostConn.send({t:'join',name:$('name').value||'Player',sig:mySig});
-      $('roomCode').textContent=roomCode;show('lobby');
-    });
-    hostConn.on('data',onClientMsg);
-    hostConn.on('close',()=>{
-      if(role==='client'){setErr('Host disconnected.');running=false;clearInterval(tick);stopCam();show('menu');closeNet()}
-    });
+    myId=id;role='client';connectHost(true);
   });
+  peer.on('disconnected',()=>{try{peer.reconnect()}catch(e){}});
   peer.on('error',e=>{
+    if(role==='client'&&reconnectTries>0){onHostLost();return}  // mid-game hiccup: keep trying
     setErr(e.type==='peer-unavailable'?'No game with that code.':'Network error: '+e.type);
     show('menu');
   });
+}
+// If the link to the host drops (screen sleep, Wi-Fi blip, camera start) we quietly reconnect.
+let reconnectTries=0,retryPending=false;
+function connectHost(first){
+  const c=peer.connect('glowtag-'+roomCode,{reliable:true});
+  hostConn=c;
+  c.on('open',()=>{
+    if(hostConn!==c)return;
+    reconnectTries=0;$('netNote').style.display='none';
+    if(first){c.send({t:'join',name:$('name').value||'Player'});$('roomCode').textContent=roomCode;show('lobby')}
+    else c.send({t:'hello',name:$('name').value||'Player'});
+  });
+  c.on('data',m=>{if(hostConn===c)onClientMsg(m)});
+  c.on('close',()=>{if(hostConn===c)onHostLost()});
+}
+function onHostLost(){
+  if(role!=='client'||retryPending)return;
+  if(reconnectTries>=12){hostGone();return}
+  reconnectTries++;retryPending=true;
+  $('netNote').style.display='block';
+  setTimeout(()=>{
+    retryPending=false;
+    if(role!=='client')return;
+    try{if(peer.disconnected)peer.reconnect()}catch(e){}
+    connectHost(false);
+  },1500);
+}
+function hostGone(){
+  $('netNote').style.display='none';
+  setErr('Host disconnected.');running=false;detToken++;frameToken++;clearInterval(tick);stopCam();show('menu');closeNet();
 }
 
 // ---------- lobby / board
@@ -456,6 +561,11 @@ function renderLobby(){
     const p=players[id],d=document.createElement('div');
     d.className='pl';
     d.innerHTML='<div class="dot" style="background:'+COLORS[p.ci]+'"></div>'+esc(p.name)+(id===myId?' (you)':'')+(p.sig?' ✓':' <span style="opacity:.5">no scan</span>');
+    if(id!==myId){
+      const b=document.createElement('button');
+      b.className='alt scanbtn';b.textContent=p.sig?'RESCAN':'SCAN';
+      b.onclick=()=>openScan(id);d.appendChild(b);
+    }
     el.appendChild(d);
   }
   const s=scanStatus();
@@ -481,22 +591,44 @@ function renderBoard(){
 }
 
 // ---------- outfit scan screen
-let sstream=null;
-$('scanBtn').onclick=async()=>{
-  stopCam();
+// A brother is scanned by ANOTHER player's rear camera (the same camera the game uses),
+// so lighting, distance and colours match what the sights will see later.
+let sstream=null,scanTarget=null;
+async function openScan(id){
+  if(!players[id])return;
+  scanTarget=id;
   try{
-    sstream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false});
-    $('svid').srcObject=sstream;await $('svid').play().catch(()=>{});
+    if(!await ensureCam())throw 0;
+    $('svid').srcObject=stream;await $('svid').play().catch(()=>{});
+    $('scanFor').textContent='Scanning '+players[id].name+': stand 2-3 m away so his shirt and trousers are in the middle, then capture.';
+    $('scanMsg').textContent='';
     show('scan');
-  }catch(e){alert('Could not open the front camera.')}
-};
-function closeScan(){if(sstream){sstream.getTracks().forEach(t=>t.stop());sstream=null}show('lobby')}
+  }catch(e){alert('Could not open the camera.')}
+}
+function closeScan(){show('lobby')}
 $('scanBack').onclick=closeScan;
-$('capBtn').onclick=()=>{
-  const v=$('svid'),w=v.videoWidth,h=v.videoHeight;
-  mySig=sigFrom(v,w*.15,h*.45,w*.7,h*.55);
-  if(role==='host'){players[myId].sig=mySig;pushState()}
-  else sendHost({t:'sig',sig:mySig});
+async function scanOnce(v){
+  if(!model||!v.videoWidth)return null;
+  const r=(await model.detect(v,5,0.4)).filter(d=>d.class==='person');
+  if(!r.length)return null;
+  const cx=v.videoWidth/2,cy=v.videoHeight/2;
+  const inside=r.filter(d=>cx>=d.bbox[0]&&cx<=d.bbox[0]+d.bbox[2]&&cy>=d.bbox[1]&&cy<=d.bbox[1]+d.bbox[3]);
+  const pool=inside.length?inside:r;
+  pool.sort((a,b)=>b.bbox[2]*b.bbox[3]-a.bbox[2]*a.bbox[3]);
+  return personSig(v,pool[0].bbox);
+}
+$('capBtn').onclick=async()=>{
+  const v=$('svid');
+  if(!model){$('scanMsg').textContent='Person detector still loading, wait a moment.';return}
+  $('capBtn').disabled=true;$('scanMsg').textContent='Scanning...';
+  const list=[];
+  for(let i=0;i<3;i++){
+    try{const s=await scanOnce(v);if(s)list.push(s)}catch(e){}
+    await sleep(150);
+  }
+  $('capBtn').disabled=false;
+  if(!list.length){$('scanMsg').textContent='No person found. Step back so he fits in the frame and try again.';return}
+  sendHost({t:'sigFor',id:scanTarget,sig:avgSig(list)});
   beep(700,.1);closeScan();
 };
 
@@ -613,24 +745,47 @@ function frameLoop(tok){
   drawSights();
   requestAnimationFrame(()=>frameLoop(tok));
 }
-async function startRound(len){
+// 5-4-3-2-1-GO before every round: nobody can shoot and the clock doesn't run until GO
+let counting=false,countTok=0;
+function runCountdown(done){
+  const tok=++countTok;counting=true;
+  const el=$('count');el.style.display='flex';
+  let n=5;
+  const step=()=>{
+    if(tok!==countTok)return;
+    if(n>0){
+      el.textContent=n;el.className='';void el.offsetWidth;el.className='pop';
+      beep(660,.12,'square',.14);n--;setTimeout(step,1000);
+    }else{
+      el.textContent='GO!';el.className='pop go';
+      beep(1100,.3,'square',.2);buzz(80);
+      counting=false;done();
+      setTimeout(()=>{if(tok===countTok)el.style.display='none'},700);
+    }
+  };
+  step();
+}
+function cancelCountdown(){countTok++;counting=false;$('count').style.display='none'}
+async function startRound(len,noCount){
   if(!model){alert('Person detector still loading, try again in a moment.');return}
   if(!await ensureCam())return;
+  vid.srcObject=stream;vid.play().catch(()=>{});keepAwake();
   setPaused(false);
   roundLen=len;tLeft=len;running=true;score=0;tagged=0;shots=0;cool=0;dets=[];lock=null;
   mag=MAG;reserve=START_RES;reloading=false;curDrop=null;myDropId=null;hideDrop();
-  nextDrop=performance.now()+10000;
+  nextDrop=Infinity;
   $('score').textContent='0';$('tagged').textContent=role==='solo'?'':hearts(myLives());$('timer').textContent=len;
   $('play').classList.toggle('lefty',cfg.side==='left');
   updateAmmo();renderBoard();show('play');sizeHud();
-  beep(520,.1);setTimeout(()=>beep(780,.15),150);
   clearInterval(tick);
+  if(noCount){cancelCountdown();nextDrop=performance.now()+10000}
+  else runCountdown(()=>{nextDrop=performance.now()+10000});
   const tok=++detToken;detLoop(tok);
   const ftok=++frameToken;frameLoop(ftok);
   let last=performance.now();
   tick=setInterval(()=>{
     const now=performance.now(),dt=now-last;last=now;
-    if(!paused)tLeft-=dt/1000;else if(reloading)reloadEnd+=dt;
+    if(!paused&&!counting)tLeft-=dt/1000;else if(reloading)reloadEnd+=dt;
     $('timer').textContent=Math.max(0,Math.ceil(tLeft));
     if(reloading&&now>=reloadEnd)finishReload();
     if((role==='host'||role==='solo')&&!paused&&now>=nextDrop){
@@ -649,7 +804,7 @@ function endRound(){
   onClientMsg({t:'end',players:pp});
 }
 function fire(){
-  if(!running||paused)return;
+  if(!running||paused||counting)return;
   if(role!=='solo'&&myLives()<=0){flash('you are out','#ff8a8a');return}
   if(reloading)return;
   const now=performance.now();if(now<cool)return;
@@ -663,6 +818,7 @@ function fire(){
   if(mag<=0&&reserve>0)setTimeout(startReload,120);
   if(!lock)return;
   if(lock.id===null){flash('scan outfits first','#ffb347');return}
+  if(lock.clear===false){flash('unclear target','#ffb347');return}
   if(role==='solo'){
     score++;$('score').textContent=score;hitT=now;
     reserve=Math.min(MAX_RES,reserve+2);updateAmmo();
@@ -671,7 +827,7 @@ function fire(){
   sendHost({t:'shot',target:lock.id});
 }
 function finish(){
-  running=false;detToken++;frameToken++;clearInterval(tick);clearInterval(holdT);stopCam();phase='lobby';setPaused(false);hideDrop();
+  running=false;detToken++;frameToken++;clearInterval(tick);clearInterval(holdT);cancelCountdown();phase='lobby';setPaused(false);hideDrop();
   let html='';
   if(role==='solo')html='<div class="rank">Hits: <b>'+score+'</b> / '+shots+' shots</div>';
   else{
@@ -687,9 +843,9 @@ function finish(){
 async function prep(){
   setErr('');store.set('gt_name',$('name').value);
   beep(1,.01,'sine',0);
-  tryLandscape();
-  if(!await ensureCam())return false;
-  stopCam();return true;
+  tryLandscape();keepAwake();
+  // keep the camera open from here on: no second permission prompt when the round starts
+  return await ensureCam();
 }
 $('createBtn').onclick=async()=>{if(await prep())createGame()};
 $('joinBtn').onclick=async()=>{
@@ -717,7 +873,7 @@ $('againBtn').onclick=()=>{
   if(role==='solo')startRound(60);
   else{renderLobby();show('lobby')}
 };
-$('menuBtn').onclick=()=>{running=false;detToken++;frameToken++;clearInterval(tick);stopCam();closeNet();show('menu')};
+$('menuBtn').onclick=()=>{running=false;detToken++;frameToken++;clearInterval(tick);cancelCountdown();stopCam();closeNet();show('menu')};
 
 // ---------- pause / settings / quit
 function setPaused(on,byId,byName){
@@ -741,13 +897,13 @@ function applyCfg(){
   store.set('gt_cfg',JSON.stringify(cfg));
 }
 function leave(){
-  running=false;detToken++;frameToken++;clearInterval(tick);stopCam();setPaused(false);
+  running=false;detToken++;frameToken++;clearInterval(tick);cancelCountdown();stopCam();setPaused(false);
   show('menu');
   setTimeout(closeNet,300);
 }
 $('pauseBtn').addEventListener('pointerdown',e=>{
   e.preventDefault();
-  if(!running||paused)return;
+  if(!running||paused||counting)return;
   if(role==='solo')setPaused(true,'solo','');
   else sendHost({t:'pause',on:true});
 });
