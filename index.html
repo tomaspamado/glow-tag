@@ -1067,7 +1067,8 @@ $('conf').oninput=e=>{cfg.conf=e.target.value/100;applyCfg()};
 applyCfg();updateAmmo();sizeHud();
 
 // ---------- self-update: if the saved/bookmarked copy is old, load the new one
-const BUILD='2.0.1';
+const BUILD='2.0.2';   // bump on EVERY change: it is shown top-right on the home page
+{const v=document.getElementById('ver');if(v)v.textContent='V'+BUILD}
 (async()=>{
   try{
     const r=await fetch(location.pathname+'?chk='+Date.now(),{cache:'no-store'});
