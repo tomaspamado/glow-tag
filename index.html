@@ -93,12 +93,14 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
   <div id="model">Loading person detector...</div>
 </div>
 
+<div id="ver" style="position:fixed;top:8px;right:12px;z-index:30;font-size:11px;opacity:.55;letter-spacing:1px">V2.0</div>
 <div class="screen" id="lobby">
   <label>Room code</label>
   <h1 id="roomCode">----</h1>
   <p>Brothers: open this page, type the code and tap JOIN.</p>
   <div id="plist"></div>
   <p>Everyone should wear a different-looking top (dark green, white and dark blue are fine). Tap SCAN next to a brother's name, film him from 2-3 metres with his whole body in frame, and capture. The dot shows the main colour he was registered as. Rescan if he changes clothes.</p>
+  <p id="oriNote" style="color:#9be7ff;opacity:1;font-weight:700"></p>
   <p id="scanHint" style="color:#ffb347;opacity:1;font-weight:700">⚠ Nobody has scanned you yet. Ask a brother to scan you.</p>
   <button id="startBtn">START ROUND</button>
   <p id="waitTxt">Waiting for the host to start...</p>
@@ -176,7 +178,7 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 const COLORS=['#ff4d4d','#3ddc6b','#4d8bff','#ffe14d','#ff4dea'];
 const $=id=>document.getElementById(id);
 let netBusy=false;
-function show(id){if(id==='menu')netBusy=false;document.querySelectorAll('.screen').forEach(s=>s.classList.remove('on'));$(id).classList.add('on')}
+function show(id){if(id==='menu')netBusy=false;{const v=document.getElementById('ver');if(v)v.style.display=id==='menu'?'block':'none'}document.querySelectorAll('.screen').forEach(s=>s.classList.remove('on'));$(id).classList.add('on')}
 $('len').oninput=e=>$('lenLbl').textContent=e.target.value;
 $('lives').oninput=e=>$('livesLbl').textContent=e.target.value;
 let startLives=5;
@@ -338,10 +340,106 @@ function iou(p,q){
 
 // ---------- detection loop (invisible: only decides what the sights are on)
 function opponents(){return Object.entries(players).filter(([id,p])=>id!==myId&&p.lives>0)}
-let trk=null; // the person under the sights, tracked over time so one bad frame can't swap names
+// ---------- direction sense: gyroscope + compass say where the camera is pointing (per phone)
+let yaw=null,yawT=0,oriOn=false,absSrc=false,mvLevel=0,poses={};
+const dA=(a,b)=>((a-b+540)%360)-180;
+const yawOk=()=>yaw!==null&&performance.now()-yawT<1500;
+function onOri(e){
+  if(e.alpha==null||e.beta==null||e.gamma==null)return;
+  const r=Math.PI/180,A=e.alpha*r,B=e.beta*r,G=e.gamma*r;
+  const east=-Math.cos(A)*Math.sin(G)-Math.sin(A)*Math.sin(B)*Math.cos(G);
+  const north=-Math.sin(A)*Math.sin(G)+Math.cos(A)*Math.sin(B)*Math.cos(G);
+  if(Math.hypot(east,north)<.25)return;   // camera pointing at floor or ceiling
+  yaw=Math.atan2(east,north)/r;yawT=performance.now();
+}
+async function startOri(){
+  if(oriOn)return;
+  try{
+    const D=window.DeviceOrientationEvent;
+    if(D&&D.requestPermission){const r=await D.requestPermission();if(r!=='granted')return}
+    absSrc='ondeviceorientationabsolute' in window;
+    window.addEventListener(absSrc?'deviceorientationabsolute':'deviceorientation',onOri);
+    try{const M=window.DeviceMotionEvent;if(M&&M.requestPermission)await M.requestPermission()}catch(e){}
+    window.addEventListener('devicemotion',e=>{
+      const a=e.accelerationIncludingGravity;if(!a||a.x==null)return;
+      mvLevel=.92*mvLevel+.08*Math.abs(Math.hypot(a.x,a.y,a.z)-9.81);
+    });
+    oriOn=true;
+  }catch(e){}
+}
+const hfovOf=(vw,vh)=>vw>=vh?63:49;
+// ---------- pooled data: each phone tells the others where it points and whether it is moving
+setInterval(()=>{
+  if(!(role==='host'||role==='client')||!yawOk())return;
+  const m={t:'pose',yaw:Math.round(yaw*10)/10,abs:absSrc,mv:Math.round(mvLevel*100)/100};
+  if(role==='host'){poses[myId]={...m,t:performance.now()};broadcast({...m,id:myId})}
+  else sendHost(m);
+},250);
+const moveRate=id=>{const q=poses[id];if(!q||performance.now()-q.t>2000)return 1.5;return q.mv<.35?.5:q.mv<1?1.5:3.5};
+// Where each brother is, from MY phone's point of view: a compass bearing that is saved when I
+// scan him, and corrected every time the camera clearly sees him again.
+let bear={};
+let tracks=[];   // the people the camera sees right now, followed from frame to frame
+const sigmaOf=b=>b?b.sig:1e6;
+const refreshAnchors=()=>{Object.values(bear).forEach(b=>b.sig=12)};
+let lastPer=0;
+function perceive(opp){
+  const now=performance.now(),vw=vid.videoWidth,vh=vid.videoHeight,hf=hfovOf(vw,vh),have=yawOk();
+  const dt=Math.min(.25,(now-(lastPer||now))/1000);lastPer=now;
+  // an anchor gets less certain as time passes, faster if that brother's phone says he is moving
+  for(const [id] of opp){const bb=bear[id];if(bb)bb.sig=Math.min(70,bb.sig+dt*moveRate(id))}
+  const seen=[];
+  for(const d of dets){
+    const b=d.bbox;let t=null,bi=.25;
+    for(const k of tracks){if(seen.includes(k))continue;const v=iou(k.box,b);if(v>bi){bi=v;t=k}}
+    if(!t){t={post:{},scores:{}};tracks.push(t)}
+    t.box=b;t.det=d;t.seen=now;t.deg=have?yaw+((b[0]+b[2]/2)/vw-.5)*hf:null;
+    seen.push(t);
+  }
+  tracks=tracks.filter(k=>now-k.seen<800);
+  if(!seen.length)return seen;
+  const withSig=opp.filter(([id,p])=>p.sig);
+  for(const t of seen){
+    // clothes: a weak extra clue
+    if(withSig.length){
+      const sg=colourProfile(vid,t.box);
+      for(const [id,p] of withSig){const v=simSig(sg,p.sig);t.scores[id]=t.scores[id]===undefined?v:.6*t.scores[id]+.4*v}
+    }
+    // direction: strong clue while the anchor is fresh, weaker as it ages
+    const row={};let sum=.25;
+    for(const [id] of opp){
+      const bb=bear[id];
+      const lb=(have&&t.deg!==null&&bb)?Math.exp(-.5*Math.pow(dA(t.deg,bb.deg)/sigmaOf(bb),2))+.03:1;
+      const la=t.scores[id]!==undefined?Math.max(.05,(t.scores[id]-.1)*1.6+.1):.65;
+      // if his phone is pointing back at me (he is aiming at me), that supports 'this is him'
+      const q=poses[id];
+      const lf=(have&&absSrc&&t.deg!==null&&q&&q.abs&&now-q.t<1500)?.4+.6*Math.exp(-.5*Math.pow(dA(q.yaw,t.deg+180)/50,2)):1;
+      row[id]=lb*la*lf;sum+=row[id];
+    }
+    for(const [id] of opp){const q=row[id]/sum;t.post[id]=t.post[id]===undefined?q:.5*t.post[id]+.5*q}
+  }
+  // a brother can only be one person: the strongest claim wins
+  const pairs=[];
+  for(const t of seen){t.who=null;t.conf=0;for(const [id] of opp)pairs.push([t,id,t.post[id]])}
+  pairs.sort((a,b)=>b[2]-a[2]);
+  const taken=new Set();
+  for(const [t,id,q] of pairs){if(t.who||taken.has(id)||q<.3)continue;t.who=id;t.conf=q;taken.add(id)}
+  for(const t of seen){
+    t.second=t.who?Math.max(0,...opp.filter(([id])=>id!==t.who).map(([id])=>t.post[id])):0;
+    t.clear=!!t.who&&t.conf>=.5&&t.conf-t.second>=.2;
+    // every clear sighting re-anchors his direction
+    if(have&&t.clear&&t.conf>=.7){
+      const bb=bear[t.who];
+      bear[t.who]={deg:bb?bb.deg+.5*dA(t.deg,bb.deg):t.deg,sig:12};
+    }
+  }
+  return seen;
+}
 function updateLock(){
   lock=null;
   const vw=vid.videoWidth,vh=vid.videoHeight;if(!vw)return;
+  const opp=role==='solo'?[]:opponents();
+  const seen=opp.length>1?perceive(opp):[];
   const cx=vw/2,cy=vh/2;
   let best=null;
   for(const d of dets){
@@ -350,21 +448,13 @@ function updateLock(){
       if(!best||w*h<best.bbox[2]*best.bbox[3])best=d;
     }
   }
-  if(!best){trk=null;return}
+  if(!best)return;
   if(role==='solo'){lock={id:'any',name:'TARGET',conf:1,clear:true};return}
-  const opp=opponents();
   if(!opp.length)return;
   if(opp.length===1){lock={id:opp[0][0],name:opp[0][1].name,conf:1,clear:true};return}
-  const sg=colourProfile(vid,best.bbox),cur={};
-  for(const [id,p] of opp){if(p.sig)cur[id]=simSig(sg,p.sig)}
-  if(trk&&iou(trk.box,best.bbox)>.3){
-    for(const id in cur)trk.scores[id]=trk.scores[id]===undefined?cur[id]:.6*trk.scores[id]+.4*cur[id];
-  }else trk={box:best.bbox,scores:cur};
-  trk.box=best.bbox;
-  const rank=opp.filter(([id,p])=>p.sig&&trk.scores[id]!==undefined).map(([id])=>[id,trk.scores[id]]).sort((a,b)=>b[1]-a[1]);
-  if(!rank.length){lock={id:null,name:'?',conf:0,clear:false};return}
-  const bv=rank[0][1],sv=rank[1]?rank[1][1]:0;
-  lock={id:rank[0][0],name:players[rank[0][0]].name,conf:bv,clear:bv>=.4&&bv-sv>=.12};
+  const t=seen.find(k=>k.det===best);
+  if(!t||!t.who){lock={id:null,name:'?',conf:0,clear:false};return}
+  lock={id:t.who,name:players[t.who].name,conf:t.conf,clear:t.clear};
 }
 async function detLoop(tok){
   while(running&&tok===detToken){
@@ -406,6 +496,7 @@ function checkAlive(){
   if(alive<=1)setTimeout(()=>{if(phase==='play')endRound()},1500);
 }
 function onHostMsg(from,msg){
+  if(msg.t==='pose'){poses[from]={yaw:msg.yaw,abs:msg.abs,mv:msg.mv,t:performance.now()};broadcast({t:'pose',id:from,yaw:msg.yaw,abs:msg.abs,mv:msg.mv});return}
   if(msg.t==='join'){
     const ci=freeColour();
     if(phase!=='lobby'||ci<0){sendTo(from,{t:'full'});return}
@@ -460,6 +551,7 @@ function onHostMsg(from,msg){
   }
 }
 function onClientMsg(msg){
+  if(msg.t==='pose'){if(msg.id&&msg.id!==myId)poses[msg.id]={yaw:msg.yaw,abs:msg.abs,mv:msg.mv,t:performance.now()};return}
   if(msg.t==='state'){
     players=msg.players;phase=msg.phase;
     renderLobby();renderBoard();
@@ -502,6 +594,7 @@ function onClientMsg(msg){
   }
 }
 function closeNet(){
+  bear={};tracks=[];poses={};
   try{peer&&peer.destroy()}catch(e){}
   peer=null;hostConn=null;conns={};players={};myId=null;role=null;phase='menu';
 }
@@ -590,7 +683,7 @@ function renderLobby(){
   for(const id in players){
     const p=players[id],d=document.createElement('div');
     d.className='pl';
-    d.innerHTML='<div class="dot" style="background:'+COLORS[p.ci]+'"></div>'+esc(p.name)+(id===myId?' (you)':'')+(p.sig?' <span class="dot" style="display:inline-block;background:'+swatch(p.sig)+';border:1px solid #fff8"></span>':' <span style="opacity:.5">no scan</span>');
+    d.innerHTML='<div class="dot" style="background:'+COLORS[p.ci]+'"></div>'+esc(p.name)+(id===myId?' (you)':'')+(bear[id]?' 📍':'')+(p.sig?' <span class="dot" style="display:inline-block;background:'+swatch(p.sig)+';border:1px solid #fff8"></span>':' <span style="opacity:.5">no scan</span>');
     if(id!==myId){
       const b=document.createElement('button');
       b.className='alt scanbtn';b.textContent=p.sig?'RESCAN':'SCAN';
@@ -605,6 +698,8 @@ function renderLobby(){
   $('waitTxt').style.display=role==='host'?'none':'';
   const me=players[myId];
   $('scanHint').style.display=(me&&!me.sig)?'':'none';
+  const others=Object.keys(players).filter(k=>k!==myId),mine=others.filter(k=>bear[k]).length;
+  $('oriNote').textContent=!(oriOn&&yaw!==null)?'Direction sensor OFF: allow motion access (iPhone) or the game relies on clothes only.':(mine<others.length?'Scan EVERY brother from where you stand ('+mine+'/'+others.length+' 📍 saved) so your phone learns where they are.':'Directions saved ✓');
 }
 // the round can only start once every player has scanned their outfit
 function scanStatus(){
@@ -638,7 +733,7 @@ async function openScan(id){
     show('scan');
   }catch(e){alert('Could not open the camera.')}
 }
-function closeScan(){show('lobby')}
+function closeScan(){show('lobby');renderLobby()}
 $('scanBack').onclick=closeScan;
 async function scanOnce(v){
   if(!model||!v.videoWidth)return null;
@@ -648,7 +743,9 @@ async function scanOnce(v){
   const inside=r.filter(d=>cx>=d.bbox[0]&&cx<=d.bbox[0]+d.bbox[2]&&cy>=d.bbox[1]&&cy<=d.bbox[1]+d.bbox[3]);
   const pool=inside.length?inside:r;
   pool.sort((a,b)=>b.bbox[2]*b.bbox[3]-a.bbox[2]*a.bbox[3]);
-  return colourProfile(v,pool[0].bbox);
+  const bb=pool[0].bbox,prof=colourProfile(v,bb);
+  prof.deg=yawOk()?yaw+((bb[0]+bb[2]/2)/v.videoWidth-.5)*hfovOf(v.videoWidth,v.videoHeight):null;
+  return prof;
 }
 $('capBtn').onclick=async()=>{
   const v=$('svid');
@@ -662,9 +759,11 @@ $('capBtn').onclick=async()=>{
   $('capBtn').disabled=false;
   if(!list.length){$('scanMsg').textContent='No person found. Step back so his whole body fits in the frame and try again.';return}
   const sig=avgSig(list);
+  const ds=list.map(q=>q.deg).filter(q=>q!=null);
+  if(ds.length)bear[scanTarget]={deg:ds[0]+ds.reduce((t,q)=>t+dA(q,ds[0]),0)/ds.length,sig:12};
   sendHost({t:'sigFor',id:scanTarget,sig});
   beep(700,.1);
-  $('scanMsg').innerHTML='Registered: <span style="display:inline-block;width:18px;height:18px;border-radius:50%;vertical-align:middle;border:1px solid #fff;background:'+swatch(sig)+'"></span>';
+  $('scanMsg').innerHTML='Registered: <span style="display:inline-block;width:18px;height:18px;border-radius:50%;vertical-align:middle;border:1px solid #fff;background:'+swatch(sig)+'"></span>'+(ds.length?' + direction saved':' (no direction sensor)');
   await sleep(1200);closeScan();
 };
 
@@ -815,7 +914,7 @@ async function startRound(len,noCount){
   updateAmmo();renderBoard();show('play');sizeHud();
   clearInterval(tick);
   if(noCount){cancelCountdown();nextDrop=performance.now()+10000}
-  else runCountdown(()=>{nextDrop=performance.now()+10000});
+  else runCountdown(()=>{nextDrop=performance.now()+10000;refreshAnchors()});
   const tok=++detToken;detLoop(tok);
   const ftok=++frameToken;frameLoop(ftok);
   let last=performance.now();
@@ -878,6 +977,7 @@ function finish(){
 // ---------- buttons
 async function prep(){
   setErr('');store.set('gt_name',$('name').value);
+  await startOri();
   beep(1,.01,'sine',0);
   tryLandscape();keepAwake();
   // keep the camera open from here on: no second permission prompt when the round starts
