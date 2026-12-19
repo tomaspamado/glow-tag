@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>Glow Tag</title>
 <meta name="theme-color" content="#0b0d14">
@@ -1064,6 +1065,22 @@ $('vibBtn').onclick=()=>{cfg.vibe=!cfg.vibe;applyCfg()};
 $('sideBtn').onclick=()=>{cfg.side=cfg.side==='right'?'left':'right';applyCfg()};
 $('conf').oninput=e=>{cfg.conf=e.target.value/100;applyCfg()};
 applyCfg();updateAmmo();sizeHud();
+
+// ---------- self-update: if the saved/bookmarked copy is old, load the new one
+const BUILD='2.0.1';
+(async()=>{
+  try{
+    const r=await fetch(location.pathname+'?chk='+Date.now(),{cache:'no-store'});
+    const m=(await r.text()).match(/const BUILD='([^']+)'/);
+    if(!m||m[1]===BUILD)return;
+    let tried=null;try{tried=sessionStorage.getItem('gt_upd')}catch(e){}
+    if(tried===m[1])return;            // never loop
+    try{sessionStorage.setItem('gt_upd',m[1])}catch(e){}
+    const wait=setInterval(()=>{
+      if(document.getElementById('menu').classList.contains('on')){clearInterval(wait);location.replace(location.pathname+'?v='+m[1])}
+    },500);
+  }catch(e){}
+})();
 </script>
 </body>
 </html>
