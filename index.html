@@ -282,41 +282,51 @@ const NB=27,SAME=.6;
 // 12 hues in a dark and a light version. Dark green, white and dark blue are all different.
 function bandHist(src,x0,y0,x1,y1){
   sctx.drawImage(src,x0,y0,Math.max(8,x1-x0),Math.max(8,y1-y0),0,0,64,64);
-  const px=sctx.getImageData(0,0,64,64).data,d=new Array(NB).fill(0);
+  const px=sctx.getImageData(0,0,64,64).data,d=new Array(NB).fill(0),rs=Array.from({length:NB},()=>[0,0,0]);
   for(let i=0;i<px.length;i+=4){
     const [hh,sa,v]=rgb2hsv(px[i],px[i+1],px[i+2]);
     let k;
     if(v<.2)k=0;
-    else if(sa<.2)k=v>.7?1:2;
+    else if(sa<.2)k=v<.4?0:1;
     else k=3+(v<.5?0:12)+Math.floor(hh/30)%12;
-    d[k]++;
+    d[k]++;rs[k][0]+=px[i];rs[k][1]+=px[i+1];rs[k][2]+=px[i+2];
   }
-  return d.map(v=>v/4096);
+  const o=d.map(v=>v/4096);o.rgb=rs.map((q,k)=>d[k]?q.map(v=>Math.round(v/d[k])):null);return o;
 }
 function colourProfile(src,bb){
   const vw=src.videoWidth||src.width,vh=src.videoHeight||src.height;
-  const [x,y,w,h]=bb,xa=Math.max(0,x+w*.2),xb=Math.min(vw,x+w*.8);
-  const a=bandHist(src,xa,Math.max(0,y+h*.12),xb,Math.min(vh,y+h*.45));
-  const b=(y+h<=vh*.97)?bandHist(src,xa,y+h*.58,xb,y+h*.9):null;
-  return {a,b};
+  const [x,y,w,h]=bb,y0=Math.max(0,y+h*.18),y1=Math.min(vh,y+h*.42);
+  // core of the chest only (not arms, not the gaps next to the body)
+  const a=bandHist(src,Math.max(0,x+w*.3),y0,Math.min(vw,x+w*.7),y1);
+  // what is BEHIND him (strips left and right of his box, same height): subtract it,
+  // so the same wall behind everyone does not make everybody look alike
+  const bgs=[];
+  if(x-w*.35>=0)bgs.push(bandHist(src,x-w*.35,y0,x-w*.02,y1));
+  if(x+w*1.35<=vw)bgs.push(bandHist(src,x+w*1.02,y0,x+w*1.35,y1));
+  let out=a,core=a;
+  if(bgs.length){
+    const bg=a.map((_,i)=>bgs.reduce((t,q)=>t+q[i],0)/bgs.length);
+    const sub=a.map((v,i)=>Math.max(0,v-bg[i]));
+    const t=sub.reduce((p,q)=>p+q,0);
+    if(t>=.12)out=sub.map(v=>v/t);
+  }
+  let bi=0;out.forEach((v,i)=>{if(v>out[bi])bi=i});
+  return {a:Array.from(out),b:null,c:a.rgb[bi]||null};
 }
 const smooth=d=>d.map((_,i)=>{
   if(i<3)return d[i];
   const base=i<15?3:15,j=i-base;
-  return .25*d[base+(j+11)%12]+.5*d[i]+.25*d[base+(j+1)%12];
+  return .2*d[base+(j+11)%12]+.6*d[i]+.2*d[base+(j+1)%12];
 });
 const simD=(a,b)=>{const p=smooth(a),q=smooth(b);return p.reduce((s,v,i)=>s+Math.min(v,q[i]),0)};
 const simSig=(s,t)=>(s.b&&t.b)?.7*simD(s.a,t.a)+.3*simD(s.b,t.b):simD(s.a,t.a);
 function avgSig(list){
   const avg=ls=>{ls=ls.filter(Boolean);if(!ls.length)return null;const d=new Array(NB).fill(0);ls.forEach(q=>q.forEach((v,i)=>d[i]+=v/ls.length));return d};
-  return {a:avg(list.map(q=>q.a)),b:avg(list.map(q=>q.b))};
+  const cs=list.map(q=>q.c).filter(Boolean);
+  const c=cs.length?[0,1,2].map(i=>Math.round(cs.reduce((t,q)=>t+q[i],0)/cs.length)):null;
+  return {a:avg(list.map(q=>q.a)),b:avg(list.map(q=>q.b)),c};
 }
-function swatch(sig){
-  let bi=0;sig.a.forEach((v,i)=>{if(v>sig.a[bi])bi=i});
-  if(bi===0)return '#111';if(bi===1)return '#fff';if(bi===2)return '#888';
-  const k=bi-3,hue=(k%12)*30+15;
-  return 'hsl('+hue+',80%,'+(k<12?'30%':'55%')+')';
-}
+function swatch(sig){return sig.c?'rgb('+sig.c.join(',')+')':'#888'}
 function iou(p,q){
   const x1=Math.max(p[0],q[0]),y1=Math.max(p[1],q[1]),x2=Math.min(p[0]+p[2],q[0]+q[2]),y2=Math.min(p[1]+p[3],q[1]+q[3]);
   const i=Math.max(0,x2-x1)*Math.max(0,y2-y1);
@@ -587,7 +597,7 @@ function renderLobby(){
   }
   const s=scanStatus();
   $('startBtn').disabled=!s.ready;
-  $('startBtn').textContent=s.ready?'START ROUND':s.bad.length?'TOO SIMILAR: '+s.bad[0]+' (change top)':'WAITING FOR SCANS ('+s.n+'/'+s.total+')';
+  $('startBtn').textContent=s.ready?(s.bad.length?'START (warning: '+s.bad[0]+' look alike)':'START ROUND'):'WAITING FOR SCANS ('+s.n+'/'+s.total+')';
   $('startBtn').style.display=role==='host'?'':'none';
   $('waitTxt').style.display=role==='host'?'none':'';
   const me=players[myId];
@@ -599,7 +609,7 @@ function scanStatus(){
   for(let i=0;i<a.length;i++)for(let j=i+1;j<a.length;j++){
     if(a[i].sig&&a[j].sig&&simSig(a[i].sig,a[j].sig)>SAME)bad.push(a[i].name+' & '+a[j].name);
   }
-  return {n,total:a.length,bad,ready:a.length>0&&n===a.length&&!bad.length};
+  return {n,total:a.length,bad,ready:a.length>0&&n===a.length};
 }
 function renderBoard(){
   const el=$('board');
@@ -649,8 +659,6 @@ $('capBtn').onclick=async()=>{
   $('capBtn').disabled=false;
   if(!list.length){$('scanMsg').textContent='No person found. Step back so his whole body fits in the frame and try again.';return}
   const sig=avgSig(list);
-  const clash=Object.entries(players).find(([id,p])=>id!==scanTarget&&p.sig&&simSig(sig,p.sig)>SAME);
-  if(clash){$('scanMsg').textContent='His clothes look too much like '+clash[1].name+"'s. Have one of you change top.";return}
   sendHost({t:'sigFor',id:scanTarget,sig});
   beep(700,.1);closeScan();
 };
