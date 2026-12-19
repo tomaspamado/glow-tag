@@ -15,7 +15,7 @@
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
 html,body{margin:0;height:100%;background:#0b0d14;color:#fff;font-family:system-ui,sans-serif;overflow:hidden;touch-action:manipulation;overscroll-behavior:none;-webkit-touch-callout:none;-webkit-text-size-adjust:100%}
-.screen{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;gap:12px;padding:20px;text-align:center;overflow:auto}
+.screen{position:fixed;left:0;top:0;width:100%;height:var(--vh,100%);box-sizing:border-box;display:none;flex-direction:column;align-items:center;gap:12px;padding:20px;text-align:center;overflow:auto}
 .screen.on{display:flex}
 .screen>:first-child{margin-top:auto}
 .screen>:last-child{margin-bottom:auto}
@@ -256,14 +256,17 @@ function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=nul
 let wl=null;
 async function keepAwake(){try{if(navigator.wakeLock&&!wl)wl=await navigator.wakeLock.request('screen');if(wl)wl.addEventListener('release',()=>{wl=null})}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')keepAwake()});
+function fitView(){
+  const h=(window.visualViewport?window.visualViewport.height:window.innerHeight);
+  document.documentElement.style.setProperty('--vh',Math.round(h)+'px');
+  try{window.scrollTo(0,0)}catch(e){}
+}
+['resize','orientationchange'].forEach(ev=>window.addEventListener(ev,()=>{fitView();setTimeout(fitView,250)}));
+if(window.visualViewport)window.visualViewport.addEventListener('resize',fitView);
+fitView();
 function tryLandscape(){
-  try{
-    const el=document.documentElement;
-    const p=el.requestFullscreen?el.requestFullscreen():null;
-    Promise.resolve(p).catch(()=>{}).then(()=>{
-      try{if(screen.orientation&&screen.orientation.lock)screen.orientation.lock('landscape').catch(()=>{})}catch(e){}
-    });
-  }catch(e){}
+  // no fullscreen: on some Android phones it shifts the touch area so buttons are hit a few pixels off
+  try{if(screen.orientation&&screen.orientation.lock)screen.orientation.lock('landscape').catch(()=>{})}catch(e){}
 }
 
 // ---------- who is this person? read the BRIGHT colours they wear, inside their own box only
@@ -660,7 +663,9 @@ $('capBtn').onclick=async()=>{
   if(!list.length){$('scanMsg').textContent='No person found. Step back so his whole body fits in the frame and try again.';return}
   const sig=avgSig(list);
   sendHost({t:'sigFor',id:scanTarget,sig});
-  beep(700,.1);closeScan();
+  beep(700,.1);
+  $('scanMsg').innerHTML='Registered: <span style="display:inline-block;width:18px;height:18px;border-radius:50%;vertical-align:middle;border:1px solid #fff;background:'+swatch(sig)+'"></span>';
+  await sleep(1200);closeScan();
 };
 
 // ---------- ammo / reload / drops
