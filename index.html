@@ -19,6 +19,7 @@ h1 span{color:#3df5c5}
 p{margin:0;opacity:.75;max-width:340px;line-height:1.4;font-size:14px}
 button{touch-action:manipulation;font:inherit;font-weight:700;border:0;border-radius:14px;padding:14px 22px;background:#3df5c5;color:#05241c;min-width:230px}
 button.alt{background:#222a3d;color:#fff}
+button:disabled{opacity:.4}
 input[type=text]{font:inherit;font-size:20px;padding:12px;border-radius:12px;border:2px solid #222a3d;background:#141826;color:#fff;text-align:center;width:230px}
 #code{text-transform:uppercase;letter-spacing:6px;font-weight:800}
 label{font-size:13px;opacity:.8}
@@ -84,7 +85,8 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
   <h1 id="roomCode">----</h1>
   <p>Brothers: open this page, type the code and tap JOIN.</p>
   <div id="plist"></div>
-  <p>Tap SCAN MY OUTFIT so the game can tell you apart from your brothers. Do it again if you change clothes.</p>
+  <p>Everyone must tap SCAN MY OUTFIT before the round can start. It lets the game tell you apart from your brothers. Scan again if you change clothes.</p>
+  <p id="scanHint" style="color:#ffb347;opacity:1;font-weight:700">⚠ You haven't scanned your outfit yet</p>
   <button id="scanBtn" class="alt">SCAN MY OUTFIT</button>
   <button id="startBtn">START ROUND</button>
   <p id="waitTxt">Waiting for the host to start...</p>
@@ -456,8 +458,18 @@ function renderLobby(){
     d.innerHTML='<div class="dot" style="background:'+COLORS[p.ci]+'"></div>'+esc(p.name)+(id===myId?' (you)':'')+(p.sig?' ✓':' <span style="opacity:.5">no scan</span>');
     el.appendChild(d);
   }
+  const s=scanStatus();
+  $('startBtn').disabled=!s.ready;
+  $('startBtn').textContent=s.ready?'START ROUND':'WAITING FOR OUTFIT SCANS ('+s.n+'/'+s.total+')';
   $('startBtn').style.display=role==='host'?'':'none';
   $('waitTxt').style.display=role==='host'?'none':'';
+  const me=players[myId];
+  $('scanHint').style.display=(me&&!me.sig)?'':'none';
+}
+// the round can only start once every player has scanned their outfit
+function scanStatus(){
+  const a=Object.values(players),n=a.filter(p=>p.sig).length;
+  return {n,total:a.length,ready:a.length>0&&n===a.length};
 }
 function renderBoard(){
   const el=$('board');
@@ -690,7 +702,7 @@ $('soloBtn').onclick=async()=>{
   role='solo';startRound(60);
 };
 $('startBtn').onclick=()=>{
-  if(role!=='host')return;
+  if(role!=='host'||!scanStatus().ready)return;
   phase='play';Object.values(players).forEach(p=>{p.hits=0;p.tagged=0;p.lives=startLives;p.lastTag=0});
   pushState();broadcast({t:'start',len:roundLen});
 };
