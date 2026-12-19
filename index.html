@@ -9,13 +9,13 @@
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
-html,body{margin:0;height:100%;background:#0b0d14;color:#fff;font-family:system-ui,sans-serif;overflow:hidden}
+html,body{margin:0;height:100%;background:#0b0d14;color:#fff;font-family:system-ui,sans-serif;overflow:hidden;touch-action:manipulation;overscroll-behavior:none;-webkit-touch-callout:none;-webkit-text-size-adjust:100%}
 .screen{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;text-align:center;overflow:auto}
 .screen.on{display:flex}
 h1{margin:0;font-size:44px;letter-spacing:2px}
 h1 span{color:#3df5c5}
 p{margin:0;opacity:.75;max-width:340px;line-height:1.4;font-size:14px}
-button{font:inherit;font-weight:700;border:0;border-radius:14px;padding:14px 22px;background:#3df5c5;color:#05241c;min-width:230px}
+button{touch-action:manipulation;font:inherit;font-weight:700;border:0;border-radius:14px;padding:14px 22px;background:#3df5c5;color:#05241c;min-width:230px}
 button.alt{background:#222a3d;color:#fff}
 input[type=text]{font:inherit;font-size:20px;padding:12px;border-radius:12px;border:2px solid #222a3d;background:#141826;color:#fff;text-align:center;width:230px}
 #code{text-transform:uppercase;letter-spacing:6px;font-weight:800}
@@ -27,7 +27,16 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%}
 #board{position:absolute;top:56px;left:12px;font-size:14px;font-weight:700;text-shadow:0 1px 4px #000;text-align:left;line-height:1.5}
 #me{position:absolute;bottom:166px;left:0;right:0;text-align:center;font-size:14px;font-weight:700;text-shadow:0 1px 5px #000}
 #fire{position:absolute;bottom:32px;left:50%;transform:translateX(-50%);width:120px;height:120px;border-radius:50%;background:#ff3d6e;border:6px solid #fff;font-size:20px;min-width:0;padding:0;color:#fff}
+#fire{touch-action:none}
 #fire:active{transform:translateX(-50%) scale(.92)}
+#fire.left{left:24px;transform:none}
+#fire.right{left:auto;right:24px;transform:none}
+#fire.left:active,#fire.right:active{transform:scale(.92)}
+#pauseBtn{position:absolute;bottom:62px;left:20px;width:56px;height:56px;border-radius:50%;min-width:0;padding:0;font-size:22px;background:#000a;color:#fff;border:2px solid #fff6;touch-action:none}
+#pauseBtn.r{left:auto;right:20px}
+.ov{position:absolute;inset:0;background:#000c;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;z-index:5;padding:20px;text-align:center}
+.ov.on{display:flex}
+.ov .grp{display:flex;flex-direction:column;gap:12px;align-items:center}
 #msg{position:absolute;top:30%;left:0;right:0;text-align:center;font-size:46px;font-weight:900;text-shadow:0 3px 10px #000;pointer-events:none;opacity:0}
 #hurt{position:absolute;inset:0;background:#f00;opacity:0;pointer-events:none;transition:opacity .4s}
 .pl{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:700}
@@ -83,6 +92,25 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%}
   <div id="msg"></div>
   <div id="me"></div>
   <button id="fire">FIRE</button>
+  <button id="pauseBtn">⏸</button>
+  <div class="ov" id="pauseOv">
+    <h1>PAUSED</h1>
+    <p id="pauseBy"></p>
+    <div class="grp" id="pauseMain">
+      <button id="resumeBtn">RESUME</button>
+      <button id="setBtn" class="alt">SETTINGS</button>
+      <button id="quitBtn" class="alt">QUIT</button>
+    </div>
+    <div class="grp" id="pauseSet" style="display:none">
+      <button id="sndBtn" class="alt"></button>
+      <button id="vibBtn" class="alt"></button>
+      <button id="boxBtn" class="alt"></button>
+      <button id="sideBtn" class="alt"></button>
+      <label>Detection strictness: <b id="confLbl"></b> (higher = fewer false boxes)</label>
+      <input type="range" id="conf" min="25" max="70" step="5">
+      <button id="setBack">BACK</button>
+    </div>
+  </div>
 </div>
 
 <div class="screen" id="end">
@@ -106,6 +134,17 @@ const store={
   set(k,v){try{localStorage.setItem(k,v)}catch(e){}}
 };
 $('name').value=store.get('gt_name')||'';
+let cfg={sound:true,vibe:true,boxes:true,side:'center',conf:0.45};
+try{Object.assign(cfg,JSON.parse(store.get('gt_cfg')||'{}'))}catch(e){}
+// block double-tap / pinch zoom everywhere (iOS ignores user-scalable=no)
+let lastTE=0;
+document.addEventListener('touchend',e=>{
+  const n=Date.now();
+  if(n-lastTE<350&&!/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))e.preventDefault();
+  lastTE=n;
+},{passive:false});
+['gesturestart','gesturechange','gestureend','dblclick'].forEach(ev=>document.addEventListener(ev,e=>e.preventDefault()));
+document.addEventListener('touchmove',e=>{if(e.touches.length>1)e.preventDefault()},{passive:false});
 
 // ---------- person detector
 let model=null;
@@ -120,12 +159,13 @@ let model=null;
 let role=null,peer=null,hostConn=null,conns={},myId=null,roomCode='';
 let players={};           // id -> {name,ci,hits,tagged,lastTag,sig}
 let phase='menu',roundLen=90,tLeft=0,running=false;
-let score=0,tagged=0,shots=0,cool=0,stream=null,tick=null,pending=false;
+let score=0,tagged=0,shots=0,cool=0,stream=null,tick=null,pending=false,paused=false,pausedBy=null;
 let mySig=null,dets=[],lock=null,detToken=0;
 
 // ---------- sound / haptics
 let ac;
 function beep(f,d,type='square',v=.15){
+  if(!cfg.sound)return;
   try{
     ac=ac||new (window.AudioContext||window.webkitAudioContext)();
     if(ac.state==='suspended')ac.resume();
@@ -135,7 +175,7 @@ function beep(f,d,type='square',v=.15){
     o.start();g.gain.exponentialRampToValueAtTime(.0001,ac.currentTime+d);o.stop(ac.currentTime+d);
   }catch(e){}
 }
-const buzz=p=>{try{navigator.vibrate&&navigator.vibrate(p)}catch(e){}};
+const buzz=p=>{if(!cfg.vibe)return;try{navigator.vibrate&&navigator.vibrate(p)}catch(e){}};
 const setErr=t=>$('err').textContent=t||'';
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -207,9 +247,9 @@ function updateLock(){
 }
 async function detLoop(tok){
   while(running&&tok===detToken){
-    if(model&&vid.videoWidth){
+    if(model&&vid.videoWidth&&!paused){
       try{
-        const r=await model.detect(vid,6,0.45);
+        const r=await model.detect(vid,6,cfg.conf);
         dets=r.filter(d=>d.class==='person');
         updateLock();
       }catch(e){}
@@ -247,8 +287,24 @@ function onHostMsg(from,msg){
     pushState();
   }else if(msg.t==='sig'){
     if(players[from]){players[from].sig=msg.sig;pushState()}
-  }else if(msg.t==='shot'){
+  }else if(msg.t==='pause'){
     if(phase!=='play')return;
+    if(msg.on){
+      if(paused)return;
+      broadcast({t:'paused',on:true,byId:from,by:players[from]?players[from].name:'?'});
+    }else{
+      if(!paused||(from!==pausedBy&&from!==myId))return;
+      broadcast({t:'paused',on:false});
+    }
+  }else if(msg.t==='quit'){
+    const p=players[from];if(!p)return;
+    p.lives=0;
+    if(paused&&pausedBy===from)broadcast({t:'paused',on:false});
+    pushState();
+    const alive=Object.values(players).filter(q=>q.lives>0).length;
+    if(alive<=1)setTimeout(()=>{if(phase==='play')endRound()},1500);
+  }else if(msg.t==='shot'){
+    if(phase!=='play'||paused)return;
     const shooter=players[from],v=players[msg.target];
     if(!shooter||!v||msg.target===from||shooter.lives<=0||v.lives<=0){sendTo(from,{t:'res',ok:false});return}
     const now=Date.now();
@@ -278,6 +334,8 @@ function onClientMsg(msg){
     $('hurt').style.opacity=.55;setTimeout(()=>$('hurt').style.opacity=0,350);
     flash(msg.left<=0?'YOU ARE OUT!':'TAGGED by '+msg.by,'#ff6b6b');
     buzz(msg.left<=0?[300,100,300]:[120,60,120]);beep(msg.left<=0?90:150,.45,'sawtooth',.25);
+  }else if(msg.t==='paused'){
+    setPaused(msg.on,msg.byId,msg.by);
   }else if(msg.t==='end'){
     players=msg.players;finish();
   }
@@ -304,7 +362,11 @@ function createGame(retry=0){
   peer.on('connection',c=>{
     c.on('open',()=>{conns[c.peer]=c});
     c.on('data',m=>onHostMsg(c.peer,m));
-    c.on('close',()=>{delete conns[c.peer];if(phase==='lobby'){delete players[c.peer];pushState()}});
+    c.on('close',()=>{
+      delete conns[c.peer];
+      if(paused&&pausedBy===c.peer)broadcast({t:'paused',on:false});
+      if(phase==='lobby'){delete players[c.peer];pushState()}
+    });
   });
   peer.on('error',e=>{
     if(e.type==='unavailable-id'&&retry<5){try{peer.destroy()}catch(x){}createGame(retry+1)}
@@ -388,7 +450,7 @@ function drawHud(){
   const k=Math.max(W/vw,H/vh),ox=(W-vw*k)/2,oy=(H-vh*k)/2;
   const map=b=>[b[0]*k+ox,b[1]*k+oy,b[2]*k,b[3]*k];
   hctx.lineWidth=2;hctx.strokeStyle='#ffffff66';
-  for(const d of dets){const [x,y,w,h]=map(d.bbox);hctx.strokeRect(x,y,w,h)}
+  if(cfg.boxes)for(const d of dets){const [x,y,w,h]=map(d.bbox);hctx.strokeRect(x,y,w,h)}
   const on=!!(lock&&lock.id!==null);
   if(lock){
     const [x,y,w,h]=map(lock.box);
@@ -407,6 +469,7 @@ function drawHud(){
 async function startRound(len){
   if(!model){alert('Person detector still loading, try again in a moment.');return}
   if(!await ensureCam())return;
+  setPaused(false);
   roundLen=len;tLeft=len;running=true;score=0;tagged=0;shots=0;cool=0;pending=false;dets=[];lock=null;
   $('score').textContent='0';$('tagged').textContent=role==='solo'?'':hearts(myLives());$('timer').textContent=len;
   $('me').textContent=role==='solo'?'':(players[myId]?players[myId].name:'');
@@ -416,7 +479,7 @@ async function startRound(len){
   const tok=++detToken;detLoop(tok);
   let last=performance.now();
   tick=setInterval(()=>{
-    const now=performance.now();tLeft-=(now-last)/1000;last=now;
+    const now=performance.now();if(!paused)tLeft-=(now-last)/1000;last=now;
     $('timer').textContent=Math.max(0,Math.ceil(tLeft));
     drawHud();
     if(tLeft<=0){
@@ -432,10 +495,10 @@ function endRound(){
   onClientMsg({t:'end',players:pp});
 }
 function fire(){
-  if(!running||pending)return;
+  if(!running||pending||paused)return;
   if(role!=='solo'&&myLives()<=0){flash('you are out','#ff8a8a');return}
   const now=performance.now();if(now<cool)return;
-  cool=now+400;shots++;beep(900,.08,'sawtooth');
+  cool=now+300;shots++;beep(900,.08,'sawtooth');
   if(!lock){flash('miss','#ff8a8a');return}
   if(lock.id===null){flash('scan outfits first','#ffb347');return}
   if(role==='solo'){score++;$('score').textContent=score;flash('HIT!','#3df5c5');buzz(80);beep(300,.2,'square',.2);return}
@@ -443,7 +506,7 @@ function fire(){
   sendHost({t:'shot',target:lock.id});
 }
 function finish(){
-  running=false;detToken++;clearInterval(tick);stopCam();phase='lobby';
+  running=false;detToken++;clearInterval(tick);stopCam();phase='lobby';setPaused(false);
   let html='';
   if(role==='solo')html='<div class="rank">Hits: <b>'+score+'</b> / '+shots+' shots</div>';
   else{
@@ -483,6 +546,61 @@ $('againBtn').onclick=()=>{
   else{renderLobby();show('lobby')}
 };
 $('menuBtn').onclick=()=>{running=false;detToken++;clearInterval(tick);stopCam();closeNet();show('menu')};
+
+// ---------- pause / settings / quit
+function setPaused(on,byId,byName){
+  paused=!!on;pausedBy=on?byId:null;
+  $('pauseOv').classList.toggle('on',paused);
+  if(paused){
+    const mine=role==='solo'||byId===myId;
+    $('pauseBy').textContent=mine?'':'Paused by '+(byName||'a player');
+    $('resumeBtn').style.display=(mine||role==='host')?'':'none';
+    $('pauseMain').style.display='';$('pauseSet').style.display='none';
+  }
+}
+function applyCfg(){
+  $('sndBtn').textContent='Sound: '+(cfg.sound?'ON':'OFF');
+  $('vibBtn').textContent='Vibration: '+(cfg.vibe?'ON':'OFF');
+  $('boxBtn').textContent='Show person boxes: '+(cfg.boxes?'ON':'OFF');
+  $('sideBtn').textContent='Fire button: '+cfg.side.toUpperCase();
+  $('conf').value=Math.round(cfg.conf*100);
+  $('confLbl').textContent=Math.round(cfg.conf*100)+'%';
+  $('fire').className=cfg.side==='left'?'left':cfg.side==='right'?'right':'';
+  $('pauseBtn').className=cfg.side==='left'?'r':'';
+  store.set('gt_cfg',JSON.stringify(cfg));
+}
+function leave(){
+  running=false;detToken++;clearInterval(tick);stopCam();setPaused(false);
+  show('menu');
+  setTimeout(closeNet,300);
+}
+$('pauseBtn').addEventListener('pointerdown',e=>{
+  e.preventDefault();
+  if(!running||paused)return;
+  if(role==='solo')setPaused(true,'solo','');
+  else sendHost({t:'pause',on:true});
+});
+$('resumeBtn').onclick=()=>{
+  if(role==='solo')setPaused(false);
+  else sendHost({t:'pause',on:false});
+};
+$('setBtn').onclick=()=>{$('pauseMain').style.display='none';$('pauseSet').style.display=''};
+$('setBack').onclick=()=>{$('pauseSet').style.display='none';$('pauseMain').style.display=''};
+$('quitBtn').onclick=()=>{
+  if(role==='host'){
+    if(confirm('End the game for everyone?'))endRound();
+    return;
+  }
+  if(!confirm('Quit the game?'))return;
+  if(role==='client')sendHost({t:'quit'});
+  leave();
+};
+$('sndBtn').onclick=()=>{cfg.sound=!cfg.sound;applyCfg()};
+$('vibBtn').onclick=()=>{cfg.vibe=!cfg.vibe;applyCfg()};
+$('boxBtn').onclick=()=>{cfg.boxes=!cfg.boxes;applyCfg()};
+$('sideBtn').onclick=()=>{cfg.side=cfg.side==='center'?'left':cfg.side==='left'?'right':'center';applyCfg()};
+$('conf').oninput=e=>{cfg.conf=e.target.value/100;applyCfg()};
+applyCfg();
 </script>
 </body>
 </html>
