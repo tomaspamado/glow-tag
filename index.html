@@ -85,6 +85,8 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
   <input type="text" id="name" placeholder="Your name" maxlength="12">
   <label>Round length: <b id="lenLbl">90</b>s</label>
   <input type="range" id="len" min="30" max="300" step="15" value="90">
+  <label>Game mode</label>
+  <select id="mode" style="width:100%;max-width:340px;padding:12px;border-radius:12px;font-size:15px"><option value="time">Timed: last one standing or time up</option><option value="last">No time limit: last one standing</option><option value="kills">Kills: respawn after 20s, first to X kills wins</option></select>
   <label>Lives each: <b id="livesLbl">5</b> ❤️</label>
   <input type="range" id="lives" min="1" max="10" step="1" value="5">
   <button id="createBtn">CREATE GAME</button>
@@ -128,6 +130,8 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
   <button id="reloadBtn">RELOAD</button>
   <button id="fire">FIRE</button>
   <button id="pauseBtn">⏸</button>
+  <canvas id="radar" width="140" height="140" style="position:absolute;top:44px;right:14px;width:92px;height:92px;display:none;z-index:3;pointer-events:none;border-radius:50%;background:#000a"></canvas>
+  <div id="respawn" style="position:absolute;inset:0;display:none;align-items:center;justify-content:center;z-index:4;pointer-events:none;font-size:7vh;font-weight:900;color:#ff6b6b;text-shadow:0 2px 10px #000;background:#0007">OUT</div>
   <div class="ov" id="calOv">
     <h1>CALIBRATE</h1>
     <p>Everybody point the BACK of your phone at the SAME object (TV, lamp, window...) from where you stand, then tap LOCK. The round starts when all are locked.</p>
@@ -350,7 +354,8 @@ function iou(p,q){
 function opponents(){return Object.entries(players).filter(([id,p])=>id!==myId&&p.lives>0)}
 // ---------- direction sense: gyroscope + compass say where the camera is pointing (per phone)
 let yaw=null,yawT=0,oriOn=false,absSrc=false,mvLevel=0,poses={};
-let refYaw=0,calibrated=false,calSet=new Set(),calTimer=null,lastShot=null;
+let refYaw=0,calibrated=false,calSet=new Set(),calTimer=null,calGo=null,calLocked=false,lastShot=null;
+let gameMode='time',killTarget=10,respawnMs=20000,respawnAt=0,radarUntil=0;
 const dA=(a,b)=>((a-b+540)%360)-180;
 const yawOk=()=>yaw!==null&&performance.now()-yawT<1500;
 function onOri(e){
@@ -491,7 +496,7 @@ function sendHost(msg){
 }
 function pubPlayers(){
   const o={};
-  for(const id in players){const p=players[id];o[id]={name:p.name,ci:p.ci,hits:p.hits,tagged:p.tagged,lives:p.lives,sig:p.sig||null}}
+  for(const id in players){const p=players[id];o[id]={name:p.name,ci:p.ci,hits:p.hits,kills:p.kills||0,tagged:p.tagged,lives:p.lives,sig:p.sig||null}}
   return o;
 }
 function pushState(){broadcast({t:'state',players:pubPlayers(),phase})}
@@ -501,6 +506,7 @@ function freeColour(){
   return -1;
 }
 function checkAlive(){
+  if(gameMode==='kills')return;
   const alive=Object.values(players).filter(p=>p.lives>0).length;
   if(alive<=1)setTimeout(()=>{if(phase==='play')endRound()},1500);
 }
@@ -509,7 +515,15 @@ function onHostMsg(from,msg){
     if(!calTimer)return;
     calSet.add(from);const total=Object.keys(players).length;
     broadcast({t:'calCount',n:calSet.size,total});
-    if(calSet.size>=total)setTimeout(proceedStart,600);
+    clearTimeout(calGo);
+    // short grace period so somebody can still cancel a lock made by mistake
+    if(calSet.size>=total)calGo=setTimeout(()=>{if(calTimer&&calSet.size>=Object.keys(players).length)proceedStart()},2000);
+    return;
+  }
+  if(msg.t==='calCancel'){
+    if(!calTimer)return;
+    calSet.delete(from);clearTimeout(calGo);
+    broadcast({t:'calCount',n:calSet.size,total:Object.keys(players).length});
     return;
   }
   if(msg.t==='pose'){poses[from]={yaw:msg.yaw,abs:msg.abs,mv:msg.mv,t:performance.now()};broadcast({t:'pose',id:from,yaw:msg.yaw,abs:msg.abs,mv:msg.mv});return}
@@ -543,7 +557,7 @@ function onHostMsg(from,msg){
     }
   }else if(msg.t==='quit'){
     const p=players[from];if(!p)return;
-    p.lives=0;
+    p.lives=0;p.quit=true;
     if(paused&&pausedBy===from)broadcast({t:'paused',on:false});
     pushState();checkAlive();
   }else if(msg.t==='grab'){
@@ -561,22 +575,29 @@ function onHostMsg(from,msg){
     const now=Date.now();
     if(now-v.lastTag<700){sendTo(from,{t:'res',ok:false,shield:true});return}
     v.lastTag=now;v.tagged++;v.lives--;shooter.hits++;
-    sendTo(from,{t:'res',ok:true,name:v.name,out:v.lives<=0});
-    sendTo(msg.target,{t:'tagged',by:shooter.name,left:v.lives});
-    pushState();checkAlive();
+    const died=v.lives<=0;
+    if(died)shooter.kills=(shooter.kills||0)+1;
+    sendTo(from,{t:'res',ok:true,name:v.name,out:died});
+    sendTo(msg.target,{t:'tagged',by:shooter.name,left:v.lives,respawn:(died&&gameMode==='kills')?respawnMs:0});
+    pushState();
+    if(gameMode==='kills'){
+      if(died){const vid2=msg.target;setTimeout(()=>{const q=players[vid2];if(!q||phase!=='play'||q.quit)return;q.lives=startLives;q.lastTag=Date.now()+1500;pushState();sendTo(vid2,{t:'respawn'})},respawnMs)}
+      if(shooter.kills>=killTarget)setTimeout(()=>{if(phase==='play')endRound()},900);
+    }else checkAlive();
   }
 }
 async function startCalib(){
   if(!await ensureCam())return;
   vid.srcObject=stream;vid.play().catch(()=>{});
-  $('calBtn').disabled=false;$('calBtn').textContent='LOCK';$('calMsg').textContent='';
+  calLocked=false;$('calBtn').disabled=false;$('calBtn').textContent='LOCK';$('calMsg').textContent='';
   show('play');$('calOv').classList.add('on');sizeHud();
 }
 $('calBtn').onclick=()=>{
+  if(calLocked){calLocked=false;$('calBtn').textContent='LOCK';sendHost({t:'calCancel'});return}   // locked by mistake: undo
   // everybody pointing at the same object gives all phones the same zero direction
   if(yawOk()){const nr=yaw;for(const b of Object.values(bear))b.deg-=(nr-refYaw);refYaw=nr;calibrated=true}
   refreshAnchors();
-  $('calBtn').disabled=true;$('calBtn').textContent='LOCKED ✓';beep(700,.1);buzz(30);
+  calLocked=true;$('calBtn').textContent='CANCEL LOCK';beep(700,.1);buzz(30);
   sendHost({t:'calDone'});
 };
 function onClientMsg(msg){
@@ -589,7 +610,11 @@ function onClientMsg(msg){
   }else if(msg.t==='full'){
     setErr('Game full or already started.');show('menu');closeNet();
   }else if(msg.t==='start'){
+    gameMode=msg.mode||'time';killTarget=msg.target||10;
     startRound(msg.len);
+  }else if(msg.t==='respawn'){
+    respawnAt=0;$('respawn').style.display='none';mag=MAG;reserve=START_RES;reloading=false;updateAmmo();
+    flash('BACK IN THE GAME','#3df5c5');beep(700,.1);buzz(60);
   }else if(msg.t==='res'){
     if(msg.ok){
       flash(msg.out?msg.name+' IS OUT!':'HIT '+msg.name+'!','#3df5c5');
@@ -601,6 +626,7 @@ function onClientMsg(msg){
   }else if(msg.t==='tagged'){
     tagged++;$('tagged').textContent=hearts(msg.left);
     $('hurt').style.opacity=.55;setTimeout(()=>$('hurt').style.opacity=0,350);
+    if(msg.respawn)respawnAt=performance.now()+msg.respawn;
     flash(msg.left<=0?'YOU ARE OUT!':'TAGGED by '+msg.by,'#ff6b6b');
     buzz(msg.left<=0?[300,100,300]:[120,60,120]);beep(msg.left<=0?90:150,.45,'sawtooth',.25);
   }else if(msg.t==='resume'){
@@ -615,10 +641,11 @@ function onClientMsg(msg){
     hideDrop(msg.id);
     if(msg.by===myId){
       if(msg.kind==='ammo'){reserve=Math.min(MAX_RES,reserve+16);updateAmmo();flash('+16 AMMO','#3df5c5')}
+      else if(msg.kind==='radar'){radarUntil=performance.now()+15000;flash('📡 RADAR ON FOR 15s','#3df5c5')}
       else flash('+1 LIFE ❤️','#3df5c5');
       beep(800,.1);setTimeout(()=>beep(1100,.12),110);
     }else if(role!=='solo'){
-      flash((msg.byName||'Someone')+' grabbed the '+(msg.kind==='ammo'?'ammo':'heart'),'#ffe14d');
+      flash((msg.byName||'Someone')+' grabbed the '+(msg.kind==='ammo'?'ammo':msg.kind==='radar'?'radar':'heart'),'#ffe14d');
     }
   }else if(msg.t==='end'){
     players=msg.players;phase='lobby';
@@ -641,7 +668,7 @@ function createGame(retry=0){
   peer=new Peer('glowtag-'+roomCode);
   peer.on('open',id=>{
     myId=id;role='host';phase='lobby';
-    roundLen=+$('len').value;startLives=+$('lives').value;
+    roundLen=+$('len').value;startLives=+$('lives').value;gameMode=$('mode').value;
     players={};players[myId]={name:$('name').value||'Host',ci:0,hits:0,tagged:0,lives:startLives,lastTag:0,sig:null};
     $('roomCode').textContent=roomCode;
     pushState();show('lobby');
@@ -659,8 +686,10 @@ function createGame(retry=0){
       },8000);
     });
   });
-  peer.on('disconnected',()=>{try{peer.reconnect()}catch(e){}});
+  peer.on('disconnected',()=>{showErr('Network hiccup, reconnecting...',4000);try{peer.reconnect()}catch(e){}});
+  peer.on('close',()=>showErr('Connection to the game server closed. Players may have to rejoin.',20000));
   peer.on('error',e=>{
+    if(e.type!=='unavailable-id')showErr('Network: '+e.type,6000);
     if(e.type==='unavailable-id'&&retry<5){try{peer.destroy()}catch(x){}createGame(retry+1)}
     else setErr('Network error: '+e.type);
   });
@@ -745,10 +774,11 @@ function scanStatus(){
 function renderBoard(){
   const el=$('board');
   if(role==='solo'){el.innerHTML='';return}
-  el.innerHTML=Object.entries(players).sort((a,b)=>b[1].lives-a[1].lives||b[1].hits-a[1].hits).map(([id,p])=>
-    '<div style="color:'+COLORS[p.ci]+'">'+esc(p.name)+' '+hearts(p.lives)+' · '+p.hits+'🎯</div>').join('');
+  const K=gameMode==='kills';
+  el.innerHTML=Object.entries(players).sort(K?(a,b)=>(b[1].kills||0)-(a[1].kills||0):(a,b)=>b[1].lives-a[1].lives||b[1].hits-a[1].hits).map(([id,p])=>
+    '<div style="color:'+COLORS[p.ci]+'">'+esc(p.name)+' '+(p.lives>0?hearts(p.lives):'☠')+' · '+(K?(p.kills||0)+'/'+killTarget+' kills':p.hits+'🎯')+'</div>').join('');
   const me=players[myId];
-  if(me){$('score').textContent=me.hits+'🎯';$('tagged').textContent=hearts(me.lives)}
+  if(me){$('score').textContent=K?(me.kills||0)+'/'+killTarget+'☠':me.hits+'🎯';$('tagged').textContent=hearts(me.lives)}
 }
 
 // ---------- outfit scan screen
@@ -817,14 +847,35 @@ function finishReload(){
   beep(700,.06);updateAmmo();
 }
 function spawnDrop(){
-  const kind=role==='solo'?'ammo':(Math.random()<.7?'ammo':'heart');
+  const r0=Math.random(),kind=role==='solo'?'ammo':(r0<.5?'ammo':r0<.78?'heart':'radar');
   curDrop={id:++dropSeq,kind,taken:false,exp:Date.now()+8000};
   broadcast({t:'drop',id:curDrop.id,kind});
+}
+// RADAR power-up: shows in which DIRECTION each brother is (not how far), from your phone's direction map
+function drawRadar(){
+  const c=document.getElementById('radar'),now=performance.now();
+  if(!c)return;
+  if(now>radarUntil||!running){c.style.display='none';return}
+  c.style.display='block';
+  const g=c.getContext('2d'),W=c.width,m=W/2,R=m-8;
+  g.clearRect(0,0,W,W);
+  g.strokeStyle='#3df5c5';g.lineWidth=2;g.globalAlpha=.9;g.beginPath();g.arc(m,m,R,0,7);g.stroke();
+  g.globalAlpha=.35;g.beginPath();g.arc(m,m,R/2,0,7);g.stroke();g.globalAlpha=1;
+  g.fillStyle='#fff';g.beginPath();g.moveTo(m,m-9);g.lineTo(m-7,m+7);g.lineTo(m+7,m+7);g.closePath();g.fill();
+  if(!yawOk()){g.font='14px sans-serif';g.textAlign='center';g.fillText('no compass',m,m+30);return}
+  const me=yaw-refYaw;
+  for(const [id,p] of opponents()){
+    const b=bear[id];if(!b)continue;
+    const rel=dA(b.deg,me)*Math.PI/180,rr=R*.72,x=m+rr*Math.sin(rel),y=m-rr*Math.cos(rel),w=Math.min(1.2,b.sig*Math.PI/180);
+    g.fillStyle=COLORS[p.ci];g.globalAlpha=.25;g.beginPath();g.moveTo(m,m);g.arc(m,m,R,-Math.PI/2+rel-w,-Math.PI/2+rel+w);g.closePath();g.fill();
+    g.globalAlpha=1;g.beginPath();g.arc(x,y,9,0,7);g.fill();
+    g.fillStyle='#000';g.font='bold 12px sans-serif';g.textAlign='center';g.fillText((p.name||'?')[0].toUpperCase(),x,y+4);
+  }
 }
 function showDrop(id,kind){
   myDropId=id;
   const b=$('drop');
-  b.textContent=kind==='ammo'?'AMMO DROP - TAP!':'EXTRA LIFE - TAP!';
+  b.textContent=kind==='ammo'?'AMMO DROP - TAP!':kind==='radar'?'📡 RADAR - TAP!':'EXTRA LIFE - TAP!';
   b.style.display='block';
   beep(900,.08);setTimeout(()=>beep(1200,.1),100);
   setTimeout(()=>hideDrop(id),8000);
@@ -935,15 +986,18 @@ function runCountdown(done){
 }
 function cancelCountdown(){countTok++;counting=false;$('count').style.display='none'}
 async function startRound(len,noCount){
+  try{store.set('gt_live',String(Date.now()))}catch(e){}
   $('calOv').classList.remove('on');
   if(!model){alert('Person detector still loading, try again in a moment.');return}
   if(!await ensureCam())return;
   vid.srcObject=stream;vid.play().catch(()=>{});keepAwake();
   setPaused(false);
-  roundLen=len;tLeft=len;running=true;score=0;tagged=0;shots=0;cool=0;dets=[];lock=null;
+  if(role==='solo')gameMode='time';
+  respawnAt=0;$('respawn').style.display='none';radarUntil=0;
+  roundLen=len;tLeft=len>0?len:1e9;running=true;score=0;tagged=0;shots=0;cool=0;dets=[];lock=null;
   mag=MAG;reserve=START_RES;reloading=false;curDrop=null;myDropId=null;hideDrop();
   nextDrop=Infinity;
-  $('score').textContent='0';$('tagged').textContent=role==='solo'?'':hearts(myLives());$('timer').textContent=len;
+  $('score').textContent='0';$('tagged').textContent=role==='solo'?'':hearts(myLives());$('timer').textContent=gameMode==='time'?len:'∞';
   $('play').classList.toggle('lefty',cfg.side==='left');
   updateAmmo();renderBoard();show('play');sizeHud();
   clearInterval(tick);
@@ -955,7 +1009,9 @@ async function startRound(len,noCount){
   tick=setInterval(()=>{
     const now=performance.now(),dt=now-last;last=now;
     if(!paused&&!counting)tLeft-=dt/1000;else if(reloading)reloadEnd+=dt;
-    $('timer').textContent=Math.max(0,Math.ceil(tLeft));
+    $('timer').textContent=gameMode==='time'?Math.max(0,Math.ceil(tLeft)):'∞';
+    drawRadar();
+    if(respawnAt>now&&myLives()<=0){$('respawn').style.display='flex';$('respawn').textContent='OUT - BACK IN '+Math.ceil((respawnAt-now)/1000)}else if($('respawn').style.display!=='none'&&respawnAt<=now)$('respawn').style.display='none';
     if(reloading&&now>=reloadEnd)finishReload();
     if((role==='host'||role==='solo')&&!paused&&now>=nextDrop){
       spawnDrop();nextDrop=now+20000+Math.random()*15000;
@@ -998,12 +1054,14 @@ function fire(){
   sendHost({t:'shot',target:lock.id});
 }
 function finish(){
+  try{store.set('gt_live','')}catch(e){}
   running=false;detToken++;frameToken++;clearInterval(tick);clearInterval(holdT);cancelCountdown();phase='lobby';setPaused(false);hideDrop();
   let html='';
   if(role==='solo')html='<div class="rank">Hits: <b>'+score+'</b> / '+shots+' shots</div>';
   else{
-    const arr=Object.entries(players).sort((a,b)=>b[1].lives-a[1].lives||b[1].hits-a[1].hits);
-    html=arr.map(([id,p],i)=>'<div class="rank" style="color:'+COLORS[p.ci]+'">'+(i===0?'👑 ':(i+1)+'. ')+esc(p.name)+' — '+hearts(p.lives)+', '+p.hits+' hits</div>').join('');
+    const K=gameMode==='kills';
+    const arr=Object.entries(players).sort(K?(a,b)=>(b[1].kills||0)-(a[1].kills||0)||b[1].hits-a[1].hits:(a,b)=>b[1].lives-a[1].lives||b[1].hits-a[1].hits);
+    html=arr.map(([id,p],i)=>'<div class="rank" style="color:'+COLORS[p.ci]+'">'+(i===0?'👑 ':(i+1)+'. ')+esc(p.name)+' — '+(K?(p.kills||0)+' kills, '+p.hits+' hits':hearts(p.lives)+', '+p.hits+' hits')+'</div>').join('');
   }
   $('ranking').innerHTML=html;
   $('againBtn').textContent=role==='solo'?'PLAY AGAIN':'BACK TO LOBBY';
@@ -1032,9 +1090,10 @@ $('soloBtn').onclick=async()=>{
 };
 function proceedStart(){
   if(!calTimer)return;
-  clearTimeout(calTimer);calTimer=null;
-  phase='play';Object.values(players).forEach(p=>{p.hits=0;p.tagged=0;p.lives=startLives;p.lastTag=0});
-  pushState();broadcast({t:'start',len:roundLen});
+  clearTimeout(calGo);clearTimeout(calTimer);calTimer=null;
+  killTarget=5*Object.keys(players).length;
+  phase='play';Object.values(players).forEach(p=>{p.hits=0;p.tagged=0;p.kills=0;p.quit=false;p.lives=startLives;p.lastTag=0});
+  pushState();broadcast({t:'start',len:gameMode==='time'?roundLen:0,mode:gameMode,target:killTarget});
 }
 $('startBtn').onclick=()=>{
   if(role!=='host'||!scanStatus().ready||calTimer)return;
@@ -1055,8 +1114,9 @@ $('againBtn').onclick=()=>{
 $('menuBtn').onclick=()=>{running=false;detToken++;frameToken++;clearInterval(tick);cancelCountdown();stopCam();closeNet();show('menu')};
 
 // ---------- pause / settings / quit
+let pauseAt=0;
 function setPaused(on,byId,byName){
-  paused=!!on;pausedBy=on?byId:null;
+  paused=!!on;pausedBy=on?byId:null;if(paused)pauseAt=performance.now();
   $('pauseOv').classList.toggle('on',paused);
   if(paused){
     clearInterval(holdT);
@@ -1076,6 +1136,7 @@ function applyCfg(){
   store.set('gt_cfg',JSON.stringify(cfg));
 }
 function leave(){
+  try{store.set('gt_live','')}catch(e){}
   running=false;detToken++;frameToken++;clearInterval(tick);cancelCountdown();stopCam();setPaused(false);
   show('menu');
   setTimeout(closeNet,300);
@@ -1092,12 +1153,15 @@ $('resumeBtn').onclick=()=>{
 };
 $('setBtn').onclick=()=>{$('pauseMain').style.display='none';$('pauseSet').style.display=''};
 $('setBack').onclick=()=>{$('pauseSet').style.display='none';$('pauseMain').style.display=''};
+let quitArm=0;
 $('quitBtn').onclick=()=>{
+  if(performance.now()-pauseAt<900)return;
+  if(performance.now()>quitArm){quitArm=performance.now()+3000;$('quitBtn').textContent='TAP AGAIN TO QUIT';setTimeout(()=>{$('quitBtn').textContent='QUIT'},3000);return}
+  $('quitBtn').textContent='QUIT';
   if(role==='host'){
-    if(confirm('End the game for everyone?'))endRound();
+    endRound();
     return;
   }
-  if(!confirm('Quit the game?'))return;
   if(role==='client')sendHost({t:'quit'});
   leave();
 };
@@ -1107,8 +1171,23 @@ $('sideBtn').onclick=()=>{cfg.side=cfg.side==='right'?'left':'right';applyCfg()}
 $('conf').oninput=e=>{cfg.conf=e.target.value/100;applyCfg()};
 applyCfg();updateAmmo();sizeHud();
 
+// ---------- notices: show problems on screen instead of failing silently
+function showErr(t,ms){
+  let b=document.getElementById('errBar');
+  if(!b){b=document.createElement('div');b.id='errBar';b.style.cssText='position:fixed;left:8px;right:8px;top:8px;z-index:90;background:#b3261e;color:#fff;font:12px system-ui;padding:8px 10px;border-radius:8px;text-align:center';b.onclick=()=>b.style.display='none';document.body.appendChild(b)}
+  b.textContent=t+'  (V'+BUILD+')';b.style.display='block';
+  clearTimeout(showErr.t);showErr.t=setTimeout(()=>b.style.display='none',ms||12000);
+}
+window.addEventListener('error',e=>showErr('Error: '+(e.message||'?')+' line '+(e.lineno||'?')));
+window.addEventListener('unhandledrejection',e=>showErr('Error: '+String((e.reason&&e.reason.message)||e.reason)));
+// was the page killed by the phone during the last game?
+try{
+  const lv=+store.get('gt_live');
+  if(lv&&Date.now()-lv<1800000)setTimeout(()=>showErr('The page was closed and reloaded by your phone during the last game (low memory or screen lock).',20000),600);
+  store.set('gt_live','');
+}catch(e){}
 // ---------- self-update: if the saved/bookmarked copy is old, load the new one
-const BUILD='2.0.4';   // bump on EVERY change: it is shown top-right on the home page
+const BUILD='2.1.0';   // bump on EVERY change: it is shown top-right on the home page
 {const v=document.getElementById('ver');if(v)v.textContent='V'+BUILD}
 (async()=>{
   try{
