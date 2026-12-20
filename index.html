@@ -64,6 +64,9 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #play.lefty #reloadBtn{right:auto;left:148px}
 #play.lefty #ammo{left:auto;right:24px}
 #pauseBtn{position:absolute;top:40px;right:14px;width:44px;height:44px;border-radius:50%;min-width:0;padding:0;font-size:18px;background:#000a;color:#fff;border:2px solid #fff6;touch-action:none}
+#labInfo{position:absolute;left:12px;top:62px;z-index:4;display:none;font-size:12px;line-height:1.35;background:#000b;color:#fff;padding:6px 9px;border-radius:8px;pointer-events:none;max-width:48vw;white-space:pre-line}
+#lab{position:absolute;left:12px;bottom:12px;z-index:4;display:none;gap:6px;flex-wrap:wrap;max-width:52vw}
+#lab button{min-width:0;padding:9px 11px;font-size:12px;border:2px solid #fff;color:#fff;border-radius:10px;touch-action:none}
 #drop{position:absolute;top:46px;left:50%;transform:translateX(-50%);display:none;min-width:0;padding:10px 20px;background:#ffe14d;color:#222;font-size:16px;touch-action:none;animation:pl 0.7s infinite alternate}
 @keyframes pl{from{transform:translateX(-50%) scale(1)}to{transform:translateX(-50%) scale(1.08)}}
 #rotate{display:none;position:absolute;inset:0;background:#0b0d14;z-index:20;flex-direction:column;align-items:center;justify-content:center;gap:10px;font-size:22px;font-weight:800}
@@ -90,6 +93,7 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
   <input type="text" id="code" placeholder="CODE" maxlength="4">
   <button id="joinBtn" class="alt">JOIN GAME</button>
   <button id="soloBtn" class="alt">SOLO PRACTICE (any person)</button>
+  <button id="labBtn" class="alt">TEST LAB (1 phone, 2 people)</button>
   <div id="err"></div>
   <div id="model">Loading person detector...</div>
 </div>
@@ -122,6 +126,8 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
   <div id="top"><span id="score">0</span><span id="timer">60</span><span id="tagged"></span></div>
   <div id="board"></div>
   <div id="msg"></div>
+  <div id="labInfo"></div>
+  <div id="lab"></div>
   <div id="ammo"></div>
   <button id="drop">AMMO DROP - TAP!</button>
   <button id="reloadBtn">RELOAD</button>
@@ -1050,7 +1056,7 @@ async function startRound(len,noCount){
     const now=performance.now(),dt=now-last;last=now;
     if(!paused&&!counting)elapsed+=dt/1000;else if(reloading)reloadEnd+=dt;
     $('timer').textContent=fmtT(elapsed);
-    drawRadar();
+    drawRadar();labRefresh();
     if(respawnAt>now&&myLives()<=0){$('respawn').style.display='flex';$('respawn').textContent='OUT - BACK IN '+Math.ceil((respawnAt-now)/1000)}else if($('respawn').style.display!=='none'&&respawnAt<=now)$('respawn').style.display='none';
     if(reloading&&now>=reloadEnd)finishReload();
     if((role==='host'||role==='solo')&&!paused&&now>=nextDrop){
@@ -1104,6 +1110,7 @@ function finish(){
     const arr=Object.entries(players).sort(K?(a,b)=>(b[1].kills||0)-(a[1].kills||0)||b[1].hits-a[1].hits:(a,b)=>b[1].lives-a[1].lives||b[1].hits-a[1].hits);
     html=arr.map(([id,p],i)=>'<div class="rank" style="color:'+COLORS[p.ci]+'">'+(i===0?'👑 ':(i+1)+'. ')+esc(p.name)+' — '+(K?(p.kills||0)+' kills, '+p.hits+' hits':hearts(p.lives)+', '+p.hits+' hits')+'</div>').join('');
   }
+  if(labMode)html='<div class="rank">TEST LAB result<br>RIGHT <b>'+labStats.right+'</b> · WRONG <b>'+labStats.wrong+'</b> · REFUSED <b>'+labStats.ref+'</b></div>'+html;
   $('ranking').innerHTML=html;
   $('againBtn').textContent=role==='solo'?'PLAY AGAIN':'BACK TO LOBBY';
   beep(400,.3);show('end');
@@ -1111,7 +1118,7 @@ function finish(){
 
 // ---------- buttons
 async function prep(){
-  setErr('');store.set('gt_name',$('name').value);
+  labMode=false;setErr('');store.set('gt_name',$('name').value);
   await startOri();
   beep(1,.01,'sine',0);
   tryLandscape();keepAwake();
@@ -1126,6 +1133,47 @@ $('joinBtn').onclick=async()=>{
   if(netBusy)return;netBusy=true;
   if(await prep())joinGame(c);else netBusy=false;
 };
+// TEST LAB: one phone, two real people. Two phantom players (Ana, Beto) take the place of the other phones.
+let labMode=false,labStats={right:0,wrong:0,ref:0};
+$('labBtn').onclick=async()=>{
+  if(!model){setErr('The person detector is still loading. Wait a few seconds.');return}
+  if(netBusy)return;netBusy=true;
+  if(!await prep()){netBusy=false;return}
+  labMode=true;labStats={right:0,wrong:0,ref:0};
+  role='host';roomCode='LAB';myId='me-lab';conns={};peer=null;gameMode='kills';phase='lobby';
+  startLives=+$('lives').value;
+  const mk=(name,ci,sig)=>({name,ci,hits:0,tagged:0,lives:startLives,lastTag:0,sig});
+  players={};
+  players[myId]=mk($('name').value||'You',0,{a:new Array(NB).fill(1/NB),b:null,c:[128,128,128]});
+  players['lab-1']=mk('Ana',1,null);players['lab-2']=mk('Beto',2,null);
+  scanInfo['lab-1']=scanInfo['lab-2']=[myId,'lab-1','lab-2'];
+  $('roomCode').textContent='TEST LAB';
+  pushState();show('lobby');
+  $('oriNote').textContent='TEST LAB: scan two different people as Ana and Beto, then stand where you will play.';
+};
+function labTruth(truth){
+  if(!labMode||!running)return;
+  const L=lock,fresh=L&&performance.now()-(L.t||0)<700;
+  if(!fresh){flash('no person on the crosshair','#ffb347');return}
+  const clear=L.clear&&L.id!==null;
+  let r;
+  if(!clear){r=truth===null?'right':'ref';labStats[r==='right'?'right':'ref']++;flash(r==='right'?'OK: refused a stranger':'refused (not sure)','#ffe14d')}
+  else if(L.id===truth){labStats.right++;flash('RIGHT: '+L.name,'#3df5c5')}
+  else{labStats.wrong++;flash('WRONG: it said '+L.name,'#ff6b6b');buzz([80,60,80])}
+}
+function labRefresh(){
+  const info=$('labInfo'),box=$('lab');
+  if(!labMode||!running){info.style.display=box.style.display='none';return}
+  info.style.display='block';box.style.display='flex';
+  const L=lock,fresh=L&&performance.now()-(L.t||0)<700;
+  let l1=!fresh?'Crosshair: nobody':(L.id===null?'Crosshair: person, UNSURE ('+L.name+')':'Crosshair: '+L.name+' '+Math.round(L.conf*100)+'% '+(L.clear?'CLEAR (would fire)':'unsure (refused)'));
+  const an=Object.entries(players).filter(([id])=>id!==myId).map(([id,p])=>{const b=bear[id];return p.name+': '+(b?Math.round(b.deg)+'° ±'+Math.round(b.sig):'no direction')}).join('  |  ');
+  info.textContent=l1+'\n'+an+'\nRIGHT '+labStats.right+' · WRONG '+labStats.wrong+' · REFUSED '+labStats.ref;
+  if(!box.childElementCount){
+    for(const [id,p] of Object.entries(players)){if(id===myId)continue;const b=document.createElement('button');b.textContent="IT'S "+p.name.toUpperCase();b.style.background=COLORS[p.ci];b.style.color='#000';b.onpointerdown=e=>{e.preventDefault();labTruth(id)};box.appendChild(b)}
+    const n=document.createElement('button');n.textContent='STRANGER';n.style.background='#555';n.onpointerdown=e=>{e.preventDefault();labTruth(null)};box.appendChild(n);
+  }
+}
 $('soloBtn').onclick=async()=>{
   if(!model){setErr('The person detector is still loading. Wait a few seconds.');return}
   if(!await prep())return;
@@ -1140,7 +1188,7 @@ function proceedStart(){
 }
 $('startBtn').onclick=()=>{
   if(role!=='host'||!scanStatus().ready||calTimer)return;
-  calSet=new Set();broadcast({t:'calib'});
+  calSet=new Set();if(labMode)Object.keys(players).forEach(k=>{if(k!==myId)calSet.add(k)});broadcast({t:'calib'});
   calTimer=setTimeout(proceedStart,45000);   // never wait forever for a stuck phone
 };
 // FIRE: one shot per tap (holding the button does nothing), tap as fast as you like
@@ -1153,7 +1201,7 @@ $('againBtn').onclick=()=>{
   if(role==='solo')startRound(0);
   else{renderLobby();show('lobby')}
 };
-$('menuBtn').onclick=()=>{running=false;detToken++;frameToken++;clearInterval(tick);cancelCountdown();stopCam();closeNet();show('menu')};
+$('menuBtn').onclick=()=>{labMode=false;$('lab').innerHTML='';running=false;detToken++;frameToken++;clearInterval(tick);cancelCountdown();stopCam();closeNet();show('menu')};
 
 // ---------- pause / settings / quit
 let pauseAt=0;
@@ -1230,7 +1278,7 @@ try{
   store.set('gt_live','');
 }catch(e){}
 // ---------- self-update: if the saved/bookmarked copy is old, load the new one
-const BUILD='3.0.2';   // bump on EVERY change: it is shown top-right on the home page
+const BUILD='3.1.0';   // bump on EVERY change: it is shown top-right on the home page
 {const v=document.getElementById('ver');if(v)v.textContent='V'+BUILD}
 (async()=>{
   try{
