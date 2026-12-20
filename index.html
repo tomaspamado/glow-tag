@@ -398,7 +398,7 @@ setInterval(()=>{
   if(role==='host'){poses[myId]={...m,t:performance.now()};broadcast({...m,id:myId})}
   else sendHost(m);
 },250);
-const moveRate=id=>{const q=poses[id];if(!q||performance.now()-q.t>2000)return 1.5;return q.mv<.35?.5:q.mv<1?1.5:3.5};
+const moveRate=id=>{const q=poses[id];if(!q||performance.now()-q.t>2000)return 1.5;return q.mv<.35?.5:q.mv<1?1.5:8};
 // Where each brother is, from MY phone's point of view: a compass bearing that is saved when I
 // scan him, and corrected every time the camera clearly sees him again.
 let bear={};
@@ -410,7 +410,7 @@ function perceive(opp){
   const now=performance.now(),vw=vid.videoWidth,vh=vid.videoHeight,hf=hfovOf(vw,vh),have=yawOk();
   const dt=Math.min(.25,(now-(lastPer||now))/1000);lastPer=now;
   // an anchor gets less certain as time passes, faster if that brother's phone says he is moving
-  for(const [id] of opp){const bb=bear[id];if(bb)bb.sig=Math.min(70,bb.sig+dt*moveRate(id))}
+  for(const [id] of opp){const bb=bear[id];if(bb)bb.sig=Math.min(90,bb.sig+dt*moveRate(id))}
   const seen=[];
   for(const d of dets){
     const b=d.bbox;let t=null,bi=.25;
@@ -451,9 +451,11 @@ function perceive(opp){
     t.second=t.who?Math.max(0,...opp.filter(([id])=>id!==t.who).map(([id])=>t.post[id])):0;
     t.clear=!!t.who&&t.conf>=.5&&t.conf-t.second>=.2;
     // every clear sighting re-anchors his direction
+    // but never on a sighting that contradicts a fresh anchor: that is how two brothers get swapped for good
     if(have&&t.clear&&t.conf>=.7){
       const bb=bear[t.who];
-      bear[t.who]={deg:bb?bb.deg+.5*dA(t.deg,bb.deg):t.deg,sig:12};
+      const consistent=!bb||Math.abs(dA(t.deg,bb.deg))<=2.5*bb.sig+8;
+      if(consistent||(t.conf>=.92&&t.conf-t.second>=.5))bear[t.who]={deg:bb?bb.deg+.5*dA(t.deg,bb.deg):t.deg,sig:12};
     }
   }
   return seen;
@@ -1228,7 +1230,7 @@ try{
   store.set('gt_live','');
 }catch(e){}
 // ---------- self-update: if the saved/bookmarked copy is old, load the new one
-const BUILD='3.0.1';   // bump on EVERY change: it is shown top-right on the home page
+const BUILD='3.0.2';   // bump on EVERY change: it is shown top-right on the home page
 {const v=document.getElementById('ver');if(v)v.textContent='V'+BUILD}
 (async()=>{
   try{
