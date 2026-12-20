@@ -52,7 +52,7 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #top{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;padding:8px 18px;font-weight:800;font-size:20px;text-shadow:0 2px 6px #000;pointer-events:none}
 #board{position:absolute;top:40px;left:14px;font-size:12px;font-weight:700;text-shadow:0 1px 4px #000;text-align:left;line-height:1.5;pointer-events:none}
 #msg{position:absolute;top:26%;left:0;right:0;text-align:center;font-size:36px;font-weight:900;text-shadow:0 3px 10px #000;pointer-events:none;opacity:0}
-#hurt{position:absolute;inset:0;background:#f00;opacity:0;pointer-events:none;transition:opacity .4s}
+#hurt{position:absolute;inset:0;background:radial-gradient(ellipse at center,rgba(200,0,0,0) 45%,rgba(200,0,0,.85) 100%);opacity:0;pointer-events:none;transition:opacity .5s}
 #ammo{position:absolute;bottom:16px;left:24px;font-size:34px;font-weight:900;text-shadow:0 2px 8px #000;pointer-events:none}
 #ammo small{font-size:18px;opacity:.8}
 #ammo.low{color:#ff6b6b}
@@ -232,7 +232,7 @@ let phase='menu',roundLen=90,tLeft=0,running=false;
 let score=0,tagged=0,shots=0,cool=0,stream=null,tick=null,paused=false,pausedBy=null;
 let dets=[],lock=null,detToken=0,frameToken=0;
 let mag=MAG,reserve=START_RES,reloading=false,reloadEnd=0,noAmmoMsg=0;
-let kick=0,flashT=0,hitT=0,holdT=null;
+let kick=0,flashT=0,hitT=0,hitKill=false,dmg=null,holdT=null;
 let curDrop=null,nextDrop=0,dropSeq=0,myDropId=null;
 
 // ---------- sound / haptics
@@ -578,7 +578,7 @@ function onHostMsg(from,msg){
     const died=v.lives<=0;
     if(died)shooter.kills=(shooter.kills||0)+1;
     sendTo(from,{t:'res',ok:true,name:v.name,out:died});
-    sendTo(msg.target,{t:'tagged',by:shooter.name,left:v.lives,respawn:(died&&gameMode==='kills')?respawnMs:0});
+    sendTo(msg.target,{t:'tagged',by:shooter.name,byId:from,left:v.lives,respawn:(died&&gameMode==='kills')?respawnMs:0});
     pushState();
     if(gameMode==='kills'){
       if(died){const vid2=msg.target;setTimeout(()=>{const q=players[vid2];if(!q||phase!=='play'||q.quit)return;q.lives=startLives;q.lastTag=Date.now()+1500;pushState();sendTo(vid2,{t:'respawn'})},respawnMs)}
@@ -617,18 +617,17 @@ function onClientMsg(msg){
     flash('BACK IN THE GAME','#3df5c5');beep(700,.1);buzz(60);
   }else if(msg.t==='res'){
     if(msg.ok){
-      flash(msg.out?msg.name+' IS OUT!':'HIT '+msg.name+'!','#3df5c5');
-      buzz(60);beep(300,.12,'square',.18);hitT=performance.now();
+      hitMarker(!!msg.out);
       reserve=Math.min(MAX_RES,reserve+3);updateAmmo();
       // the host confirmed the hit: that direction is certain
       if(lastShot&&lastShot.deg!=null&&yawOk())bear[lastShot.id]={deg:lastShot.deg,sig:6};
     }
   }else if(msg.t==='tagged'){
     tagged++;$('tagged').textContent=hearts(msg.left);
-    $('hurt').style.opacity=.55;setTimeout(()=>$('hurt').style.opacity=0,350);
+    $('hurt').style.opacity=msg.left<=0?1:.85;setTimeout(()=>$('hurt').style.opacity=0,msg.left<=0?900:400);
+    dmg={id:msg.byId,t:performance.now()};
     if(msg.respawn)respawnAt=performance.now()+msg.respawn;
-    flash(msg.left<=0?'YOU ARE OUT!':'TAGGED by '+msg.by,'#ff6b6b');
-    buzz(msg.left<=0?[300,100,300]:[120,60,120]);beep(msg.left<=0?90:150,.45,'sawtooth',.25);
+    buzz(msg.left<=0?[300,100,300]:[120,60,120]);beep(msg.left<=0?70:110,.3,'sawtooth',.28);setTimeout(()=>beep(msg.left<=0?50:80,.25,'sine',.3),60);
   }else if(msg.t==='resume'){
     if(!running)startRound(msg.left,true);
     else tLeft=msg.left;
@@ -891,6 +890,11 @@ $('drop').addEventListener('pointerdown',e=>{
 });
 
 // ---------- round
+function hitMarker(kill){
+  hitT=performance.now();hitKill=kill;
+  if(kill){buzz([40,40,90]);beep(1500,.05,'square',.2);setTimeout(()=>beep(110,.28,'sawtooth',.3),40);setTimeout(()=>beep(900,.08,'square',.15),150)}
+  else{buzz(35);beep(1600,.04,'square',.18);setTimeout(()=>beep(1100,.05,'square',.12),30)}
+}
 function flash(t,c){
   const m=$('msg');m.textContent=t;m.style.color=c;m.style.opacity=1;
   clearTimeout(flash.t);flash.t=setTimeout(()=>m.style.opacity=0,700);
@@ -949,14 +953,25 @@ function drawSights(){
     f.addColorStop(0,'rgba(255,245,200,'+(.85*fa)+')');f.addColorStop(1,'rgba(255,170,60,0)');
     hctx.fillStyle=f;hctx.fillRect(cx-H*.1,cy-H*.05,H*.2,H*.2);
   }
-  // hit marker
-  if(now-hitT<180){
-    hctx.strokeStyle='rgba(255,255,255,'+(1-(now-hitT)/180)+')';hctx.lineWidth=2;
+  // hit marker, Call of Duty style: white X on a hit, bigger red X on a kill
+  const hd=hitKill?520:200;
+  if(now-hitT<hd){
+    const a=1-(now-hitT)/hd,i=hitKill?10:7,o=hitKill?(26+(now-hitT)/hd*6):15;
+    hctx.strokeStyle=hitKill?'rgba(255,50,50,'+a+')':'rgba(255,255,255,'+a+')';hctx.lineWidth=hitKill?4:3;hctx.lineCap='round';
     hctx.beginPath();
     for(const [sx,sy] of [[-1,-1],[1,-1],[-1,1],[1,1]]){
-      hctx.moveTo(cx+sx*6,cy+sy*6);hctx.lineTo(cx+sx*13,cy+sy*13);
+      hctx.moveTo(cx+sx*i,cy+sy*i);hctx.lineTo(cx+sx*o,cy+sy*o);
     }
     hctx.stroke();
+  }
+  // damage direction: a red arc on the screen edge pointing to whoever shot me
+  if(dmg&&now-dmg.t<1400){
+    const a=1-(now-dmg.t)/1400,b=bear[dmg.id];
+    if(b&&yawOk()){
+      const rel=dA(b.deg,yaw-refYaw)*Math.PI/180,R=Math.min(W,H)*.34,w=.38;
+      hctx.strokeStyle='rgba(255,40,40,'+a+')';hctx.lineWidth=14;hctx.lineCap='butt';
+      hctx.beginPath();hctx.arc(cx,cy,R,-Math.PI/2+rel-w,-Math.PI/2+rel+w);hctx.stroke();
+    }
   }
 }
 function frameLoop(tok){
@@ -1045,9 +1060,9 @@ function fire(){
   if(lock.id===null){flash('unclear target','#ffb347');return}
   if(lock.clear===false){flash('unclear target','#ffb347');return}
   if(role==='solo'){
-    score++;$('score').textContent=score;hitT=now;
+    score++;$('score').textContent=score;
     reserve=Math.min(MAX_RES,reserve+2);updateAmmo();
-    flash('HIT!','#3df5c5');beep(300,.12,'square',.18);return;
+    hitMarker(false);return;
   }
   // a clear shot = a fresh, precise fix on where he is: reset his direction right now
   if(lock.deg!=null&&lock.deg!==undefined&&role!=='solo'){lastShot={id:lock.id,deg:lock.deg};if(lock.clear&&lock.conf>=.6)bear[lock.id]={deg:lock.deg,sig:8}}
@@ -1187,7 +1202,7 @@ try{
   store.set('gt_live','');
 }catch(e){}
 // ---------- self-update: if the saved/bookmarked copy is old, load the new one
-const BUILD='2.1.0';   // bump on EVERY change: it is shown top-right on the home page
+const BUILD='2.2.0';   // bump on EVERY change: it is shown top-right on the home page
 {const v=document.getElementById('ver');if(v)v.textContent='V'+BUILD}
 (async()=>{
   try{
