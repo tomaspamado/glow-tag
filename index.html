@@ -83,10 +83,7 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
   <h1>GLOW <span>TAG</span></h1>
   <p>Point your camera at a brother and tap FIRE. The app finds the person for you. Play with the phone in landscape.</p>
   <input type="text" id="name" placeholder="Your name" maxlength="12">
-  <label>Round length: <b id="lenLbl">90</b>s</label>
-  <input type="range" id="len" min="30" max="300" step="15" value="90">
-  <label>Game mode</label>
-  <select id="mode" style="width:100%;max-width:340px;padding:12px;border-radius:12px;font-size:15px"><option value="time">Timed: last one standing or time up</option><option value="last">No time limit: last one standing</option><option value="kills">Kills: respawn after 20s, first to X kills wins</option></select>
+  <p style="opacity:.8">One free game: count kills, play as long as you want. The host ends it from the pause menu.</p>
   <label>Lives each: <b id="livesLbl">5</b> ❤️</label>
   <input type="range" id="lives" min="1" max="10" step="1" value="5">
   <button id="createBtn">CREATE GAME</button>
@@ -161,7 +158,7 @@ canvas#hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 <div id="netNote">Reconnecting…</div>
 
 <div class="screen" id="end">
-  <h1>TIME!</h1>
+  <h1>GAME OVER</h1>
   <div id="ranking"></div>
   <button id="againBtn">BACK TO LOBBY</button>
   <button class="alt" id="menuBtn">MENU</button>
@@ -191,7 +188,6 @@ const COLORS=['#ff4d4d','#3ddc6b','#4d8bff','#ffe14d','#ff4dea'];
 const $=id=>document.getElementById(id);
 let netBusy=false;
 function show(id){if(id==='menu')netBusy=false;if(id!=='play'){const c=document.getElementById('calOv');if(c)c.classList.remove('on')}{const v=document.getElementById('ver');if(v)v.style.display=id==='menu'?'block':'none'}document.querySelectorAll('.screen').forEach(s=>s.classList.remove('on'));$(id).classList.add('on')}
-$('len').oninput=e=>$('lenLbl').textContent=e.target.value;
 $('lives').oninput=e=>$('livesLbl').textContent=e.target.value;
 let startLives=5;
 const hearts=n=>n>0?'❤️'+n:'💀';
@@ -228,7 +224,8 @@ let model=null;
 const MAG=12,START_RES=24,MAX_RES=60,RELOAD_MS=1300,FIRE_GAP=90;
 let role=null,peer=null,hostConn=null,conns={},myId=null,roomCode='';
 let players={};
-let phase='menu',roundLen=90,tLeft=0,running=false;
+let phase='menu',tLeft=0,elapsed=0,running=false;
+const fmtT=t=>{t=Math.floor(t);return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')};
 let score=0,tagged=0,shots=0,cool=0,stream=null,tick=null,paused=false,pausedBy=null;
 let dets=[],lock=null,detToken=0,frameToken=0;
 let mag=MAG,reserve=START_RES,reloading=false,reloadEnd=0,noAmmoMsg=0;
@@ -259,6 +256,7 @@ async function ensureCam(){
   try{
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
     vid.srcObject=stream;await vid.play().catch(()=>{});
+    try{stream.getTracks().forEach(t=>{t.onended=()=>{stream=null;if(running){showErr('Camera stopped. Reconnecting it...',3000);ensureCam()}}})}catch(e){}
     return true;
   }catch(e){
     setErr('Camera blocked. Open the page over https and allow the camera.');
@@ -269,7 +267,18 @@ function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=nul
 // a sleeping screen suspends the page and kills the phone-to-phone connection
 let wl=null;
 async function keepAwake(){try{if(navigator.wakeLock&&!wl)wl=await navigator.wakeLock.request('screen');if(wl)wl.addEventListener('release',()=>{wl=null})}catch(e){}}
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')keepAwake()});
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState!=='visible')return;
+  keepAwake();
+  // coming back from another app: camera and network are often dead, revive them
+  try{
+    if(stream&&stream.getTracks().some(t=>t.readyState==='ended')){stream=null}
+    if(running){ensureCam().then(ok=>{if(ok){vid.srcObject=stream;vid.play().catch(()=>{})}})}
+    if(peer&&peer.disconnected)peer.reconnect();
+    if(role==='client'&&hostConn&&!hostConn.open)onHostLost();
+    startOri();
+  }catch(e){}
+});
 function fitView(){
   const h=(window.visualViewport?window.visualViewport.height:window.innerHeight);
   document.documentElement.style.setProperty('--vh',Math.round(h)+'px');
@@ -355,7 +364,7 @@ function opponents(){return Object.entries(players).filter(([id,p])=>id!==myId&&
 // ---------- direction sense: gyroscope + compass say where the camera is pointing (per phone)
 let yaw=null,yawT=0,oriOn=false,absSrc=false,mvLevel=0,poses={};
 let refYaw=0,calibrated=false,calSet=new Set(),calTimer=null,calGo=null,calLocked=false,lastShot=null;
-let gameMode='time',killTarget=10,respawnMs=20000,respawnAt=0,radarUntil=0;
+let roundId=0,gameMode='kills',killTarget=1e9,respawnMs=20000,respawnAt=0,radarUntil=0;
 const dA=(a,b)=>((a-b+540)%360)-180;
 const yawOk=()=>yaw!==null&&performance.now()-yawT<1500;
 function onOri(e){
@@ -449,10 +458,13 @@ function perceive(opp){
   }
   return seen;
 }
-function updateLock(){
+function updateLock(){_updateLock();if(lock)lock.t=performance.now()}
+function _updateLock(){
   lock=null;
   const vw=vid.videoWidth,vh=vid.videoHeight;if(!vw)return;
-  const opp=role==='solo'?[]:opponents();
+  // everybody else takes part in the matching, even players who are down: a brother who is out and standing
+  // next to a live one must not be mistaken for him
+  const opp=role==='solo'?[]:Object.entries(players).filter(([id])=>id!==myId);
   const seen=opp.length>1?perceive(opp):[];
   const cx=vw/2,cy=vh/2;
   let best=null;
@@ -465,9 +477,10 @@ function updateLock(){
   if(!best)return;
   if(role==='solo'){lock={id:'any',name:'TARGET',conf:1,clear:true};return}
   if(!opp.length)return;
-  if(opp.length===1){lock={id:opp[0][0],name:opp[0][1].name,conf:1,clear:true};return}
+  if(opp.length===1){lock=opp[0][1].lives>0?{id:opp[0][0],name:opp[0][1].name,conf:1,clear:true}:{id:null,name:'DOWN',conf:0,clear:false};return}
   const t=seen.find(k=>k.det===best);
   if(!t||!t.who){lock={id:null,name:'?',conf:0,clear:false};return}
+  if(players[t.who].lives<=0){lock={id:null,name:'DOWN',conf:0,clear:false};return}
   lock={id:t.who,name:players[t.who].name,conf:t.conf,clear:t.clear,deg:t.deg};
 }
 async function detLoop(tok){
@@ -526,6 +539,7 @@ function onHostMsg(from,msg){
     broadcast({t:'calCount',n:calSet.size,total:Object.keys(players).length});
     return;
   }
+  if(msg.t==='scanned'){scanInfo[from]=msg.ids||[];if(phase==='lobby')renderLobby();return}
   if(msg.t==='pose'){poses[from]={yaw:msg.yaw,abs:msg.abs,mv:msg.mv,t:performance.now()};broadcast({t:'pose',id:from,yaw:msg.yaw,abs:msg.abs,mv:msg.mv});return}
   if(msg.t==='join'){
     const ci=freeColour();
@@ -542,7 +556,7 @@ function onHostMsg(from,msg){
     sendTo(from,{t:'state',players:pubPlayers(),phase});
     if(phase==='play'){
       const by=players[pausedBy];
-      sendTo(from,{t:'resume',left:tLeft,paused,byId:pausedBy,by:by?by.name:''});
+      sendTo(from,{t:'resume',left:elapsed,paused,byId:pausedBy,by:by?by.name:''});
     }
   }else if(msg.t==='sigFor'){
     if(phase==='lobby'&&players[msg.id]){players[msg.id].sig=msg.sig;pushState()}
@@ -581,7 +595,7 @@ function onHostMsg(from,msg){
     sendTo(msg.target,{t:'tagged',by:shooter.name,byId:from,left:v.lives,respawn:(died&&gameMode==='kills')?respawnMs:0});
     pushState();
     if(gameMode==='kills'){
-      if(died){const vid2=msg.target;setTimeout(()=>{const q=players[vid2];if(!q||phase!=='play'||q.quit)return;q.lives=startLives;q.lastTag=Date.now()+1500;pushState();sendTo(vid2,{t:'respawn'})},respawnMs)}
+      if(died){const vid2=msg.target,rid=roundId;setTimeout(()=>{const q=players[vid2];if(!q||phase!=='play'||q.quit||rid!==roundId)return;q.lives=startLives;q.lastTag=Date.now()+1500;pushState();sendTo(vid2,{t:'respawn'})},respawnMs)}
       if(shooter.kills>=killTarget)setTimeout(()=>{if(phase==='play')endRound()},900);
     }else checkAlive();
   }
@@ -610,7 +624,7 @@ function onClientMsg(msg){
   }else if(msg.t==='full'){
     setErr('Game full or already started.');show('menu');closeNet();
   }else if(msg.t==='start'){
-    gameMode=msg.mode||'time';killTarget=msg.target||10;
+    gameMode='kills';killTarget=1e9;
     startRound(msg.len);
   }else if(msg.t==='respawn'){
     respawnAt=0;$('respawn').style.display='none';mag=MAG;reserve=START_RES;reloading=false;updateAmmo();
@@ -630,7 +644,7 @@ function onClientMsg(msg){
     buzz(msg.left<=0?[300,100,300]:[120,60,120]);beep(msg.left<=0?70:110,.3,'sawtooth',.28);setTimeout(()=>beep(msg.left<=0?50:80,.25,'sine',.3),60);
   }else if(msg.t==='resume'){
     if(!running)startRound(msg.left,true);
-    else tLeft=msg.left;
+    else elapsed=msg.left;
     if(msg.paused)setPaused(true,msg.byId,msg.by);
   }else if(msg.t==='paused'){
     setPaused(msg.on,msg.byId,msg.by);
@@ -667,7 +681,7 @@ function createGame(retry=0){
   peer=new Peer('glowtag-'+roomCode);
   peer.on('open',id=>{
     myId=id;role='host';phase='lobby';
-    roundLen=+$('len').value;startLives=+$('lives').value;gameMode=$('mode').value;
+    startLives=+$('lives').value;gameMode='kills';
     players={};players[myId]={name:$('name').value||'Host',ci:0,hits:0,tagged:0,lives:startLives,lastTag:0,sig:null};
     $('roomCode').textContent=roomCode;
     pushState();show('lobby');
@@ -752,9 +766,10 @@ function renderLobby(){
     }
     el.appendChild(d);
   }
+  reportScans();
   const s=scanStatus();
   $('startBtn').disabled=!s.ready;
-  $('startBtn').textContent=s.ready?(s.bad.length?'START (warning: '+s.bad[0]+' look alike)':'START ROUND'):'WAITING FOR SCANS ('+s.n+'/'+s.total+')';
+  $('startBtn').textContent=s.ready?(s.miss.length?'START ('+s.miss[0]+')':s.bad.length?'START (warning: '+s.bad[0]+' look alike)':'START GAME'):'WAITING FOR SCANS ('+s.n+'/'+s.total+')';
   $('startBtn').style.display=role==='host'?'':'none';
   $('waitTxt').style.display=role==='host'?'none':'';
   const me=players[myId];
@@ -763,21 +778,28 @@ function renderLobby(){
   $('oriNote').textContent=!(oriOn&&yaw!==null)?'Direction sensor OFF: allow motion access (iPhone) or the game relies on clothes only.':(mine<others.length?'Scan EVERY brother from where you stand ('+mine+'/'+others.length+' 📍 saved) so your phone learns where they are.':'Directions saved ✓');
 }
 // the round can only start once every player has scanned their outfit
+const scanInfo={};
+function reportScans(){
+  const ids=Object.keys(bear);
+  if(role==='host')scanInfo[myId]=ids;
+  else if(role==='client')sendHost({t:'scanned',ids});
+}
 function scanStatus(){
-  const a=Object.values(players),n=a.filter(p=>p.sig).length,bad=[];
+  const a=Object.values(players),n=a.filter(p=>p.sig).length,bad=[],miss=[];
+  for(const id in players)for(const o in players){if(o===id)continue;if(!(scanInfo[id]||[]).includes(o))miss.push(players[id].name+' has not scanned '+players[o].name)}
   for(let i=0;i<a.length;i++)for(let j=i+1;j<a.length;j++){
     if(a[i].sig&&a[j].sig&&simSig(a[i].sig,a[j].sig)>SAME)bad.push(a[i].name+' & '+a[j].name);
   }
-  return {n,total:a.length,bad,ready:a.length>0&&n===a.length};
+  return {n,total:a.length,bad,miss,ready:a.length>0&&n===a.length};
 }
 function renderBoard(){
   const el=$('board');
   if(role==='solo'){el.innerHTML='';return}
   const K=gameMode==='kills';
   el.innerHTML=Object.entries(players).sort(K?(a,b)=>(b[1].kills||0)-(a[1].kills||0):(a,b)=>b[1].lives-a[1].lives||b[1].hits-a[1].hits).map(([id,p])=>
-    '<div style="color:'+COLORS[p.ci]+'">'+esc(p.name)+' '+(p.lives>0?hearts(p.lives):'☠')+' · '+(K?(p.kills||0)+'/'+killTarget+' kills':p.hits+'🎯')+'</div>').join('');
+    '<div style="color:'+COLORS[p.ci]+'">'+esc(p.name)+' '+(p.lives>0?hearts(p.lives):'☠')+' · '+(K?(p.kills||0)+' kills':p.hits+'🎯')+'</div>').join('');
   const me=players[myId];
-  if(me){$('score').textContent=K?(me.kills||0)+'/'+killTarget+'☠':me.hits+'🎯';$('tagged').textContent=hearts(me.lives)}
+  if(me){$('score').textContent=K?(me.kills||0)+'☠':me.hits+'🎯';$('tagged').textContent=hearts(me.lives)}
 }
 
 // ---------- outfit scan screen
@@ -1003,16 +1025,17 @@ function cancelCountdown(){countTok++;counting=false;$('count').style.display='n
 async function startRound(len,noCount){
   try{store.set('gt_live',String(Date.now()))}catch(e){}
   $('calOv').classList.remove('on');
-  if(!model){alert('Person detector still loading, try again in a moment.');return}
+  for(let i=0;i<100&&!model;i++)await new Promise(r=>setTimeout(r,150));
+  if(!model){alert('The person detector did not load (internet?). You are leaving this game.');if(role==='client')sendHost({t:'quit'});leave();return}
   if(!await ensureCam())return;
   vid.srcObject=stream;vid.play().catch(()=>{});keepAwake();
   setPaused(false);
-  if(role==='solo')gameMode='time';
+  gameMode='kills';elapsed=len||0;
   respawnAt=0;$('respawn').style.display='none';radarUntil=0;
-  roundLen=len;tLeft=len>0?len:1e9;running=true;score=0;tagged=0;shots=0;cool=0;dets=[];lock=null;
+  tLeft=1e9;running=true;score=0;tagged=0;shots=0;cool=0;dets=[];lock=null;
   mag=MAG;reserve=START_RES;reloading=false;curDrop=null;myDropId=null;hideDrop();
   nextDrop=Infinity;
-  $('score').textContent='0';$('tagged').textContent=role==='solo'?'':hearts(myLives());$('timer').textContent=gameMode==='time'?len:'∞';
+  $('score').textContent='0';$('tagged').textContent=role==='solo'?'':hearts(myLives());$('timer').textContent=fmtT(elapsed);
   $('play').classList.toggle('lefty',cfg.side==='left');
   updateAmmo();renderBoard();show('play');sizeHud();
   clearInterval(tick);
@@ -1023,8 +1046,8 @@ async function startRound(len,noCount){
   let last=performance.now();
   tick=setInterval(()=>{
     const now=performance.now(),dt=now-last;last=now;
-    if(!paused&&!counting)tLeft-=dt/1000;else if(reloading)reloadEnd+=dt;
-    $('timer').textContent=gameMode==='time'?Math.max(0,Math.ceil(tLeft)):'∞';
+    if(!paused&&!counting)elapsed+=dt/1000;else if(reloading)reloadEnd+=dt;
+    $('timer').textContent=fmtT(elapsed);
     drawRadar();
     if(respawnAt>now&&myLives()<=0){$('respawn').style.display='flex';$('respawn').textContent='OUT - BACK IN '+Math.ceil((respawnAt-now)/1000)}else if($('respawn').style.display!=='none'&&respawnAt<=now)$('respawn').style.display='none';
     if(reloading&&now>=reloadEnd)finishReload();
@@ -1057,6 +1080,7 @@ function fire(){
   beep(900,.05,'sawtooth',.1);buzz(15);updateAmmo();
   if(mag<=0&&reserve>0)setTimeout(startReload,120);
   if(!lock)return;
+  if(performance.now()-(lock.t||0)>700){flash('no target','#ffb347');return}   // stale sighting (detector stalled): never shoot on old data
   if(lock.id===null){flash('unclear target','#ffb347');return}
   if(lock.clear===false){flash('unclear target','#ffb347');return}
   if(role==='solo'){
@@ -1092,23 +1116,25 @@ async function prep(){
   // keep the camera open from here on: no second permission prompt when the round starts
   return await ensureCam();
 }
-$('createBtn').onclick=async()=>{if(netBusy)return;netBusy=true;if(await prep())createGame();else netBusy=false};
+$('createBtn').onclick=async()=>{if(!model){setErr('The person detector is still loading. Wait a few seconds.');return}if(netBusy)return;netBusy=true;if(await prep())createGame();else netBusy=false};
 $('joinBtn').onclick=async()=>{
   const c=$('code').value.trim();
+  if(!model){setErr('The person detector is still loading. Wait a few seconds.');return}
   if(c.length!==4){setErr('Type the 4-letter code.');return}
   if(netBusy)return;netBusy=true;
   if(await prep())joinGame(c);else netBusy=false;
 };
 $('soloBtn').onclick=async()=>{
+  if(!model){setErr('The person detector is still loading. Wait a few seconds.');return}
   if(!await prep())return;
-  role='solo';startRound(60);
+  role='solo';startRound(0);
 };
 function proceedStart(){
   if(!calTimer)return;
   clearTimeout(calGo);clearTimeout(calTimer);calTimer=null;
-  killTarget=5*Object.keys(players).length;
+  killTarget=1e9;roundId++;
   phase='play';Object.values(players).forEach(p=>{p.hits=0;p.tagged=0;p.kills=0;p.quit=false;p.lives=startLives;p.lastTag=0});
-  pushState();broadcast({t:'start',len:gameMode==='time'?roundLen:0,mode:gameMode,target:killTarget});
+  pushState();broadcast({t:'start',len:0,mode:'kills',target:killTarget});
 }
 $('startBtn').onclick=()=>{
   if(role!=='host'||!scanStatus().ready||calTimer)return;
@@ -1122,7 +1148,7 @@ $('fire').addEventListener('pointerdown',e=>{
 ['pointerup','pointercancel','pointerleave'].forEach(ev=>$('fire').addEventListener(ev,()=>clearInterval(holdT)));
 $('reloadBtn').addEventListener('pointerdown',e=>{e.preventDefault();startReload()});
 $('againBtn').onclick=()=>{
-  if(role==='solo')startRound(60);
+  if(role==='solo')startRound(0);
   else{renderLobby();show('lobby')}
 };
 $('menuBtn').onclick=()=>{running=false;detToken++;frameToken++;clearInterval(tick);cancelCountdown();stopCam();closeNet();show('menu')};
@@ -1138,6 +1164,7 @@ function setPaused(on,byId,byName){
     $('pauseBy').textContent=mine?'':'Paused by '+(byName||'a player');
     $('resumeBtn').style.display=(mine||role==='host')?'':'none';
     $('pauseMain').style.display='';$('pauseSet').style.display='none';
+    $('quitBtn').textContent=role==='host'?'END GAME':'QUIT';
   }
 }
 function applyCfg(){
@@ -1170,8 +1197,8 @@ $('setBack').onclick=()=>{$('pauseSet').style.display='none';$('pauseMain').styl
 let quitArm=0;
 $('quitBtn').onclick=()=>{
   if(performance.now()-pauseAt<900)return;
-  if(performance.now()>quitArm){quitArm=performance.now()+3000;$('quitBtn').textContent='TAP AGAIN TO QUIT';setTimeout(()=>{$('quitBtn').textContent='QUIT'},3000);return}
-  $('quitBtn').textContent='QUIT';
+  if(performance.now()>quitArm){quitArm=performance.now()+3000;$('quitBtn').textContent=role==='host'?'TAP AGAIN: END GAME FOR ALL':'TAP AGAIN TO QUIT';setTimeout(()=>{$('quitBtn').textContent=role==='host'?'END GAME':'QUIT'},3000);return}
+  $('quitBtn').textContent=role==='host'?'END GAME':'QUIT';
   if(role==='host'){
     endRound();
     return;
@@ -1201,7 +1228,7 @@ try{
   store.set('gt_live','');
 }catch(e){}
 // ---------- self-update: if the saved/bookmarked copy is old, load the new one
-const BUILD='2.2.1';   // bump on EVERY change: it is shown top-right on the home page
+const BUILD='3.0.1';   // bump on EVERY change: it is shown top-right on the home page
 {const v=document.getElementById('ver');if(v)v.textContent='V'+BUILD}
 (async()=>{
   try{
