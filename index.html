@@ -1115,10 +1115,9 @@ $('startBtn').onclick=()=>{
   calSet=new Set();broadcast({t:'calib'});
   calTimer=setTimeout(proceedStart,45000);   // never wait forever for a stuck phone
 };
-// FIRE: tap as fast as you like, or hold to keep shooting
+// FIRE: one shot per tap (holding the button does nothing), tap as fast as you like
 $('fire').addEventListener('pointerdown',e=>{
-  e.preventDefault();fire();
-  clearInterval(holdT);holdT=setInterval(fire,FIRE_GAP+20);
+  e.preventDefault();if(e.repeat)return;fire();
 });
 ['pointerup','pointercancel','pointerleave'].forEach(ev=>$('fire').addEventListener(ev,()=>clearInterval(holdT)));
 $('reloadBtn').addEventListener('pointerdown',e=>{e.preventDefault();startReload()});
@@ -1202,7 +1201,7 @@ try{
   store.set('gt_live','');
 }catch(e){}
 // ---------- self-update: if the saved/bookmarked copy is old, load the new one
-const BUILD='2.2.0';   // bump on EVERY change: it is shown top-right on the home page
+const BUILD='2.2.1';   // bump on EVERY change: it is shown top-right on the home page
 {const v=document.getElementById('ver');if(v)v.textContent='V'+BUILD}
 (async()=>{
   try{
